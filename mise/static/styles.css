@@ -1343,3 +1343,44 @@ textarea:focus {
     text-align: center;
   }
 }
+
+
+/* Collapsible Side Panel (近期執行記錄) */
+.collapsible-block {
+  display: block;
+}
+
+.collapsible-head {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.collapsible-head::-webkit-details-marker {
+  display: none;
+}
+
+.collapsible-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.collapsible-head .chevron {
+  display: inline-block;
+  color: var(--ink-muted);
+  font-size: 14px;
+  transition: transform 160ms ease;
+}
+
+.collapsible-block[open] .collapsible-head .chevron {
+  transform: rotate(180deg);
+}
+
+.collapsible-body {
+  margin-top: 14px;
+}

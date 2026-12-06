@@ -271,19 +271,22 @@
           <aside class="side-column">
             <div class="surface-block">
               <div class="block-head">
-                <h2 class="section-title">近期執行記錄</h2>
-                <span id="runs-count-label" class="mono muted-text">0</span>
-              </div>
-              <div id="recent-runs-list" class="stack-list"></div>
-            </div>
-
-            <div class="surface-block">
-              <div class="block-head">
                 <h2 class="section-title">待老闆批核</h2>
                 <button id="btn-jump-approvals" class="text-link">查看全部</button>
               </div>
               <div id="sidebar-approvals-list" class="stack-list"></div>
             </div>
+
+            <details id="recent-runs-panel" class="surface-block collapsible-block">
+              <summary class="collapsible-head">
+                <h2 class="section-title">近期執行記錄</h2>
+                <div class="collapsible-meta">
+                  <span id="runs-count-label" class="mono muted-text">0</span>
+                  <span class="chevron" aria-hidden="true">▾</span>
+                </div>
+              </summary>
+              <div id="recent-runs-list" class="stack-list collapsible-body"></div>
+            </details>
           </aside>
         </div>
       </section>
