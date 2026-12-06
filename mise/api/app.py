@@ -206,6 +206,14 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             detail="無權查閱其他餐廳資料，老闆只可操作本人所屬餐廳。",
         )
 
+    def assert_tenant_owner_only(principal: AuthPrincipal, slug: str) -> None:
+        if principal.role == "owner" and principal.tenant_slug == slug:
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="只有該餐廳的老闆帳號方可批核或駁回營運操作，創辦人控制台僅供只讀巡檢。",
+        )
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         db_instance = _db()
@@ -782,7 +790,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
         payload: ApprovalDecisionRequest,
         principal: AuthPrincipal = Depends(require_user),
     ):
-        assert_tenant_access(principal, slug)
+        assert_tenant_owner_only(principal, slug)
         with _db().session() as session:
             tenant = _get_tenant_or_404(session, slug)
             try:
@@ -806,7 +814,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
         payload: ApprovalDecisionRequest,
         principal: AuthPrincipal = Depends(require_user),
     ):
-        assert_tenant_access(principal, slug)
+        assert_tenant_owner_only(principal, slug)
         with _db().session() as session:
             tenant = _get_tenant_or_404(session, slug)
             try:

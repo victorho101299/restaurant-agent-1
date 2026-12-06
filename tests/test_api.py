@@ -143,6 +143,23 @@ def test_founder_login_onboarding_hk_store_and_new_owner_login(client: TestClien
     assert fleet.status_code == 200
     assert fleet.json()["tenants_processed"] == 2
 
+    # 創辦人可只讀查閱審批隊列，但嚴禁代餐廳老闆批核或駁回任何營運操作
+    wc_approvals = client.get("/api/tenants/wan-chai-bistro/approvals?status=pending")
+    assert wc_approvals.status_code == 200
+    pending_list = wc_approvals.json()["approvals"]
+    assert len(pending_list) >= 1
+    target_apr_id = pending_list[0]["id"]
+    assert client.post(
+        f"/api/tenants/wan-chai-bistro/approvals/{target_apr_id}/approve",
+        json={"note": "Founder should not approve"},
+    ).status_code == 403
+    assert client.post(
+        f"/api/tenants/wan-chai-bistro/approvals/{target_apr_id}/reject",
+        json={"note": "Founder should not reject"},
+    ).status_code == 403
+    still_pending = client.get("/api/tenants/wan-chai-bistro/approvals?status=pending").json()["approvals"]
+    assert any(a["id"] == target_apr_id and a["status"] == "pending" for a in still_pending)
+
     # 創辦人登出，使用新開通的中環蘭桂坊小館老闆帳號登入
     client.post("/api/auth/logout")
     owner_login = _login(

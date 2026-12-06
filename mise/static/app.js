@@ -969,6 +969,8 @@ function renderApprovals() {
     return;
   }
 
+  const canDecide = state.user?.role === "owner" && state.user?.tenant_slug === state.activeSlug;
+
   container.innerHTML = list
     .map(
       (a) => `
@@ -988,10 +990,12 @@ function renderApprovals() {
           <div class="mono muted-text">工具：${escapeHtml(a.tool_name)} · 涉及金額：${fmtMoney(a.estimated_dollar_impact)}</div>
           ${
             a.status === "pending"
-              ? `<div style="display:flex; gap:8px;">
-                   <button class="btn btn-reject btn-sm" data-reject="${escapeHtml(a.id)}">駁回</button>
-                   <button class="btn btn-approve btn-sm" data-approve="${escapeHtml(a.id)}">批准並執行</button>
-                 </div>`
+              ? canDecide
+                ? `<div style="display:flex; gap:8px;">
+                     <button class="btn btn-reject btn-sm" data-reject="${escapeHtml(a.id)}">駁回</button>
+                     <button class="btn btn-approve btn-sm" data-approve="${escapeHtml(a.id)}">批准並執行</button>
+                   </div>`
+                : `<div class="muted-text">創辦人只讀巡檢 · 須由餐廳老闆親自批核</div>`
               : `<div class="muted-text">批核人：${escapeHtml(a.decision_by || "老闆")}${a.decision_note ? ` ——「${escapeHtml(a.decision_note)}」` : ""}</div>`
           }
         </div>
@@ -1000,12 +1004,14 @@ function renderApprovals() {
     )
     .join("");
 
-  container.querySelectorAll("[data-approve]").forEach((btn) => {
-    btn.addEventListener("click", () => decideApproval(btn.dataset.approve, "approve"));
-  });
-  container.querySelectorAll("[data-reject]").forEach((btn) => {
-    btn.addEventListener("click", () => decideApproval(btn.dataset.reject, "reject"));
-  });
+  if (canDecide) {
+    container.querySelectorAll("[data-approve]").forEach((btn) => {
+      btn.addEventListener("click", () => decideApproval(btn.dataset.approve, "approve"));
+    });
+    container.querySelectorAll("[data-reject]").forEach((btn) => {
+      btn.addEventListener("click", () => decideApproval(btn.dataset.reject, "reject"));
+    });
+  }
 }
 
 async function decideApproval(approvalId, action) {
