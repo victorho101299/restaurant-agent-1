@@ -868,18 +868,36 @@ function renderOwnerKpis() {
 }
 
 function renderActiveRun() {
+  const isFounder = state.user?.role === "founder";
   const runs = state.workspace.runs || [];
   const run = runs.find((r) => r.id === state.selectedRunId) || runs[0];
+  const headingEl = $("briefing-heading");
+  const traceEl = $("active-run-trace");
+
+  if (headingEl) {
+    headingEl.textContent = isFounder ? "最新營運簡報與工具調用軌跡" : "最新營運簡報";
+  }
+
   if (!run) {
     $("run-telemetry-meta").textContent = "待命";
-    $("active-run-output").innerHTML =
-      '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出簡報與工具調用軌跡。</p>';
-    $("active-run-trace").innerHTML = "";
+    $("active-run-output").innerHTML = isFounder
+      ? '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出簡報與工具調用軌跡。</p>'
+      : '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出營運簡報。</p>';
+    traceEl.innerHTML = "";
+    traceEl.classList.add("hidden");
     return;
   }
 
-  $("run-telemetry-meta").textContent = `${labelOf("provider", run.provider_used)} (${run.model_used}) · ${run.steps_count} 步 · ${run.latency_ms}ms · ${fmtMoney(run.estimated_cost_usd)}`;
+  $("run-telemetry-meta").textContent = isFounder
+    ? `${labelOf("provider", run.provider_used)} (${run.model_used}) · ${run.steps_count} 步 · ${run.latency_ms}ms · ${fmtMoney(run.estimated_cost_usd)}`
+    : `${run.created_at ? run.created_at.slice(0, 16).replace("T", " ") : "剛剛完成"}`;
   $("active-run-output").innerHTML = renderMarkdownLite(run.final_response);
+
+  if (!isFounder) {
+    traceEl.innerHTML = "";
+    traceEl.classList.add("hidden");
+    return;
+  }
 
   const traceHtml = (run.steps || [])
     .filter((s) => s.step_type !== "response")
@@ -902,7 +920,8 @@ function renderActiveRun() {
     `
     )
     .join("");
-  $("active-run-trace").innerHTML = traceHtml;
+  traceEl.innerHTML = traceHtml;
+  traceEl.classList.toggle("hidden", !traceHtml);
 }
 
 function renderRecentRuns() {

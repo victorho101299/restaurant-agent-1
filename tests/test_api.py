@@ -160,6 +160,12 @@ def test_founder_login_onboarding_hk_store_and_new_owner_login(client: TestClien
     still_pending = client.get("/api/tenants/wan-chai-bistro/approvals?status=pending").json()["approvals"]
     assert any(a["id"] == target_apr_id and a["status"] == "pending" for a in still_pending)
 
+    # 創辦人查閱餐廳工作台時，保留完整工具調用軌跡（steps）供診斷巡檢
+    founder_ws = client.get("/api/tenants/wan-chai-bistro/workspace")
+    assert founder_ws.status_code == 200
+    assert len(founder_ws.json()["runs"]) >= 1
+    assert len(founder_ws.json()["runs"][0]["steps"]) >= 1
+
     # 創辦人登出，使用新開通的中環蘭桂坊小館老闆帳號登入
     client.post("/api/auth/logout")
     owner_login = _login(
@@ -171,13 +177,14 @@ def test_founder_login_onboarding_hk_store_and_new_owner_login(client: TestClien
     )
     assert owner_login.status_code == 200
 
-    # 新老闆執行餐牌毛利分析並批核調價
+    # 新老闆執行餐牌毛利分析並批核調價（老闆介面不回傳工具調用軌跡 steps）
     chat = client.post(
         f"/api/tenants/{slug}/agent/chat",
         json={"prompt": "請分析餐牌毛利矩陣並對銷量最高的人氣薄利菜提出調價建議。"},
     )
     assert chat.status_code == 200
     assert chat.json()["run"]["approvals_created"] >= 1
+    assert chat.json()["run"]["steps"] == []
 
     approvals = client.get(f"/api/tenants/{slug}/approvals?status=pending").json()["approvals"]
     reprice_req = next(a for a in approvals if a["tool_name"] == "update_menu_item_price")

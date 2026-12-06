@@ -98,7 +98,7 @@ def _serialize_tenant(t: RestaurantTenant) -> dict[str, Any]:
     }
 
 
-def _serialize_run(run: AgentRun) -> dict[str, Any]:
+def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
     return {
         "id": run.id,
         "tenant_id": run.tenant_id,
@@ -129,7 +129,9 @@ def _serialize_run(run: AgentRun) -> dict[str, Any]:
                 "duration_ms": st.duration_ms,
             }
             for st in (run.steps or [])
-        ],
+        ]
+        if include_steps
+        else [],
     }
 
 
@@ -688,7 +690,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                     for c in campaigns
                 ],
                 "approvals": [_serialize_approval(a) for a in approvals],
-                "runs": [_serialize_run(r) for r in runs],
+                "runs": [_serialize_run(r, include_steps=(principal.role == "founder")) for r in runs],
                 "audit_logs": [
                     {
                         "id": a.id,
@@ -749,7 +751,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             loaded = session.scalar(
                 select(AgentRun).options(selectinload(AgentRun.steps)).where(AgentRun.id == run.id)
             )
-            return {"run": _serialize_run(loaded or run)}
+            return {"run": _serialize_run(loaded or run, include_steps=(principal.role == "founder"))}
 
     @app.post("/api/tenants/{slug}/agent/playbook")
     def run_tenant_playbook(
@@ -766,7 +768,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             loaded = session.scalar(
                 select(AgentRun).options(selectinload(AgentRun.steps)).where(AgentRun.id == run.id)
             )
-            return {"run": _serialize_run(loaded or run)}
+            return {"run": _serialize_run(loaded or run, include_steps=(principal.role == "founder"))}
 
     @app.get("/api/tenants/{slug}/approvals")
     def list_approvals(
