@@ -17,6 +17,8 @@ from mise.api.schemas import (
     FleetPlaybookRequest,
     LoginRequest,
     PlaybookRunRequest,
+    ShiftCreateRequest,
+    ShiftUpdateRequest,
     TenantCreateRequest,
     TenantPolicyUpdateRequest,
 )
@@ -830,6 +832,84 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return {"approval": _serialize_approval(updated)}
+
+    @app.post("/api/tenants/{slug}/shifts", status_code=201)
+    def create_shift(
+        slug: str,
+        payload: ShiftCreateRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                created = scheduling.create_shift_assignment(
+                    db=session,
+                    tenant=tenant,
+                    shift_date_str=payload.shift_date,
+                    daypart=payload.daypart,
+                    role=payload.role,
+                    start_time=payload.start_time,
+                    end_time=payload.end_time,
+                    staff_member_id=payload.staff_member_id,
+                    notes=payload.notes,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "shift": created,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
+
+    @app.patch("/api/tenants/{slug}/shifts/{shift_id}")
+    def update_shift(
+        slug: str,
+        shift_id: str,
+        payload: ShiftUpdateRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                updated = scheduling.reassign_shift_staff(
+                    db=session,
+                    tenant=tenant,
+                    shift_id=shift_id,
+                    staff_member_id=payload.staff_member_id,
+                    notes=payload.notes,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "shift": updated,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
+
+    @app.delete("/api/tenants/{slug}/shifts/{shift_id}")
+    def delete_shift(
+        slug: str,
+        shift_id: str,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                deleted = scheduling.delete_shift_assignment(
+                    db=session,
+                    tenant=tenant,
+                    shift_id=shift_id,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "result": deleted,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
 
     return app
 

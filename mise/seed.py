@@ -427,12 +427,45 @@ def provision_tenant_sample_data(
     db.flush()
 
     shift_specs = [
+        # Day 0 (今日)
+        (today, "午市", "炒鍋師傅", "11:00", "15:30", 4.5, staff_objs[1], "scheduled", ""),
+        (today, "午市", "樓面侍應", "11:00", "15:30", 4.5, staff_objs[4], "scheduled", ""),
         (today, "晚市", "大廚 / 總廚", "15:30", "23:00", 7.5, staff_objs[0], "scheduled", ""),
         (today, "晚市", "炒鍋師傅", "16:30", "23:00", 6.5, None, "callout", "員工今早 10:15 臨時請病假，晚市急需補位"),
         (today, "晚市", "樓面侍應", "17:00", "22:30", 5.5, staff_objs[3], "scheduled", ""),
         (today, "晚市", "水吧 / 調酒師", "16:30", "23:00", 6.5, staff_objs[5], "scheduled", ""),
-        (today + timedelta(days=1), "晚市", "樓面侍應", "17:00", "23:00", 6.0, None, "open_gap", "星期五晚市訂座爆滿，需加派兼職樓面"),
+        # Day 1
+        (today + timedelta(days=1), "午市", "大廚 / 總廚", "11:00", "15:30", 4.5, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=1), "午市", "樓面侍應", "11:00", "15:30", 4.5, staff_objs[3], "scheduled", ""),
         (today + timedelta(days=1), "晚市", "炒鍋師傅", "16:00", "23:00", 7.0, staff_objs[1], "scheduled", ""),
+        (today + timedelta(days=1), "晚市", "樓面侍應", "17:00", "23:00", 6.0, None, "open_gap", "晚市訂座爆滿，需加派兼職樓面"),
+        (today + timedelta(days=1), "晚市", "水吧 / 調酒師", "17:00", "23:00", 6.0, staff_objs[5], "scheduled", ""),
+        # Day 2
+        (today + timedelta(days=2), "午市", "炒鍋師傅", "11:00", "15:30", 4.5, staff_objs[2], "scheduled", ""),
+        (today + timedelta(days=2), "晚市", "大廚 / 總廚", "15:30", "23:00", 7.5, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=2), "晚市", "樓面侍應", "17:00", "22:30", 5.5, staff_objs[4], "scheduled", ""),
+        (today + timedelta(days=2), "晚市", "水吧 / 調酒師", "17:00", "23:00", 6.0, staff_objs[5], "scheduled", ""),
+        # Day 3
+        (today + timedelta(days=3), "午市", "樓面侍應", "11:00", "15:30", 4.5, staff_objs[3], "scheduled", ""),
+        (today + timedelta(days=3), "晚市", "大廚 / 總廚", "15:30", "23:00", 7.5, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=3), "晚市", "炒鍋師傅", "16:30", "23:00", 6.5, staff_objs[1], "scheduled", ""),
+        (today + timedelta(days=3), "晚市", "樓面侍應", "17:00", "22:30", 5.5, staff_objs[4], "scheduled", ""),
+        # Day 4
+        (today + timedelta(days=4), "午市", "炒鍋師傅", "11:00", "15:30", 4.5, staff_objs[2], "scheduled", ""),
+        (today + timedelta(days=4), "晚市", "大廚 / 總廚", "15:30", "23:00", 7.5, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=4), "晚市", "炒鍋師傅", "16:30", "23:00", 6.5, staff_objs[1], "scheduled", ""),
+        (today + timedelta(days=4), "晚市", "樓面侍應", "17:00", "22:30", 5.5, staff_objs[3], "scheduled", ""),
+        (today + timedelta(days=4), "晚市", "水吧 / 調酒師", "16:30", "23:00", 6.5, staff_objs[5], "scheduled", ""),
+        # Day 5 (週末高峰)
+        (today + timedelta(days=5), "午市", "大廚 / 總廚", "11:00", "15:30", 4.5, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=5), "午市", "樓面侍應", "11:00", "15:30", 4.5, staff_objs[4], "scheduled", ""),
+        (today + timedelta(days=5), "晚市", "炒鍋師傅", "16:00", "23:00", 7.0, staff_objs[2], "scheduled", ""),
+        (today + timedelta(days=5), "晚市", "樓面侍應", "17:00", "23:00", 6.0, staff_objs[3], "scheduled", ""),
+        (today + timedelta(days=5), "晚市", "水吧 / 調酒師", "16:30", "23:00", 6.5, staff_objs[5], "scheduled", ""),
+        # Day 6
+        (today + timedelta(days=6), "午市", "炒鍋師傅", "11:00", "15:30", 4.5, staff_objs[1], "scheduled", ""),
+        (today + timedelta(days=6), "晚市", "大廚 / 總廚", "15:30", "22:30", 7.0, staff_objs[0], "scheduled", ""),
+        (today + timedelta(days=6), "晚市", "樓面侍應", "17:00", "22:30", 5.5, staff_objs[4], "scheduled", ""),
     ]
     for s_date, daypart, role, st, et, hrs, member, status, notes in shift_specs:
         db.add(

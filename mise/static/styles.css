@@ -1521,3 +1521,406 @@ textarea:focus {
   font-size: 11.5px;
   color: var(--ink-secondary);
 }
+
+/* ==========================================================================
+ * Weekly Interactive Roster Grid (新設計對比 · 7 日每週互動更表)
+ * ========================================================================== */
+
+.weekly-roster-block {
+  border-top: 3px solid var(--brand);
+}
+
+.shift-composer {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.shift-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.shift-composer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.shift-composer-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+.shift-composer-grid select,
+.shift-composer-grid input,
+.shift-composer-foot input {
+  width: 100%;
+  padding: 7px 9px;
+  font-size: 12.5px;
+  font-family: var(--font-sans);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+}
+
+.shift-composer-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.shift-composer-foot input {
+  flex: 1;
+  min-width: 220px;
+}
+
+.roster-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.weekly-roster-table {
+  width: 100%;
+  min-width: 980px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.weekly-roster-table th,
+.weekly-roster-table td {
+  border-right: 1px solid var(--border-hairline);
+  border-bottom: 1px solid var(--border-hairline);
+  vertical-align: top;
+}
+
+.weekly-roster-table tr:last-child th,
+.weekly-roster-table tr:last-child td {
+  border-bottom: none;
+}
+
+.weekly-roster-table th:last-child,
+.weekly-roster-table td:last-child {
+  border-right: none;
+}
+
+.roster-corner-th {
+  width: 128px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  background: var(--bg-subtle);
+  position: sticky;
+  left: 0;
+  z-index: 3;
+}
+
+.roster-day-th {
+  padding: 10px 10px 9px;
+  text-align: left;
+  background: var(--bg-subtle);
+}
+
+.roster-day-th.is-today {
+  background: var(--brand-tint);
+}
+
+.roster-day-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.roster-weekday {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.roster-date {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.roster-today-pill {
+  margin-left: auto;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #faf8f4;
+}
+
+.roster-day-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.roster-gap-num {
+  color: var(--danger);
+}
+
+.roster-role-th {
+  width: 128px;
+  padding: 12px;
+  text-align: left;
+  background: var(--bg-canvas);
+  position: sticky;
+  left: 0;
+  z-index: 2;
+}
+
+.roster-role-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  margin-bottom: 2px;
+}
+
+.roster-cell {
+  padding: 8px;
+  background: var(--bg-surface);
+  min-height: 92px;
+}
+
+.roster-cell.is-today {
+  background: #f8fbf9;
+}
+
+.shift-card {
+  border: 1px solid var(--border-hairline);
+  border-left: 3px solid var(--brand);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  padding: 7px 8px;
+  margin-bottom: 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.shift-card.status-covered {
+  border-left-color: var(--ok);
+  background: var(--ok-bg);
+}
+
+.shift-card.status-callout {
+  border-color: #ebc5ba;
+  border-left-color: var(--danger);
+  background: var(--danger-bg);
+}
+
+.shift-card.status-open_gap {
+  border-color: #e9d1ab;
+  border-left-color: var(--warn);
+  background: var(--warn-bg);
+}
+
+.shift-card-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+}
+
+.shift-dp {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+
+.shift-dp.lunch {
+  background: #eef4ec;
+  color: #266146;
+}
+
+.shift-dp.dinner {
+  background: #ede9f5;
+  color: #4f3a84;
+}
+
+.shift-dp.fullday {
+  background: #f5ecdc;
+  color: #8a5311;
+}
+
+.shift-time {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shift-del-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.shift-del-btn:hover {
+  background: rgba(180, 67, 42, 0.14);
+  color: var(--danger);
+}
+
+.shift-staff-select {
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 12px;
+  font-weight: 500;
+  font-family: var(--font-sans);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
+.shift-staff-select.is-unassigned {
+  border-color: var(--danger);
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.shift-staff-readonly {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.shift-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+}
+
+.shift-card-foot .tag {
+  font-size: 9.5px;
+  padding: 1px 6px;
+}
+
+.shift-note {
+  font-size: 10.5px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.roster-cell-add {
+  appearance: none;
+  width: 100%;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  font-family: var(--font-sans);
+  color: var(--ink-muted);
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.roster-cell-add:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-tint);
+}
+
+/* Staff Weekly Hours Strip */
+.staff-hours-section {
+  padding-top: 4px;
+}
+
+.staff-hours-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+.staff-hour-card {
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.staff-hour-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.staff-hour-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.staff-hour-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 180ms ease;
+}
+
+.staff-hour-fill.ok {
+  background: var(--ok);
+}
+
+.staff-hour-fill.warn {
+  background: var(--warn);
+}
+
+.staff-hour-fill.danger {
+  background: var(--danger);
+}
+
+.staff-hour-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--ink-secondary);
+}
+

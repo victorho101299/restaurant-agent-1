@@ -199,3 +199,107 @@ def test_founder_login_onboarding_hk_store_and_new_owner_login(client: TestClien
     # 新老闆依然無法存取創辦人控制台或灣仔小館
     assert client.get("/api/founder/overview").status_code == 403
     assert client.get("/api/tenants/wan-chai-bistro/workspace").status_code == 403
+
+
+def test_interactive_weekly_roster_owner_only(client):
+    """餐廳老闆可在每週互動更表新增、更換及刪除員工班次；創辦人僅限只讀巡檢（403）。"""
+    # 1) 創辦人不可對更表作出任何修改
+    assert _login(client, "founder@beishan.hk", "founder-demo-pass", expected_role="founder").status_code == 200
+    f_ws = client.get("/api/tenants/wan-chai-bistro/workspace").json()
+    sched = f_ws["scheduling"]
+    assert len(sched["week_days"]) == 7
+    assert len(sched["staff"]) >= 4
+    first_date = sched["week_days"][0]["date"]
+    existing_shift_id = sched["shifts"][0]["shift_id"]
+
+    assert (
+        client.post(
+            "/api/tenants/wan-chai-bistro/shifts",
+            json={
+                "shift_date": first_date,
+                "daypart": "午市",
+                "role": "樓面侍應",
+                "start_time": "11:00",
+                "end_time": "15:00",
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        client.patch(
+            f"/api/tenants/wan-chai-bistro/shifts/{existing_shift_id}",
+            json={"staff_member_id": None},
+        ).status_code
+        == 403
+    )
+    assert client.delete(f"/api/tenants/wan-chai-bistro/shifts/{existing_shift_id}").status_code == 403
+
+    # 2) 切換為灣仔小館老闆登入
+    client.post("/api/auth/logout")
+    assert (
+        _login(
+            client,
+            "lin@wanchaibistro.hk",
+            "owner-demo-pass",
+            expected_role="owner",
+            expected_tenant_slug="wan-chai-bistro",
+        ).status_code
+        == 200
+    )
+
+    ws = client.get("/api/tenants/wan-chai-bistro/workspace").json()
+    staff_list = ws["scheduling"]["staff"]
+    srv1 = next(m for m in staff_list if m["name"] == "陳嘉儀")
+    srv2 = next(m for m in staff_list if m["name"] == "周浩然")
+    srv1_h0 = srv1["hours_scheduled_this_week"]
+    srv2_h0 = srv2["hours_scheduled_this_week"]
+
+    # 新增 4.0h 午市班次指派予陳嘉儀
+    create_resp = client.post(
+        "/api/tenants/wan-chai-bistro/shifts",
+        json={
+            "shift_date": first_date,
+            "daypart": "午市",
+            "role": "樓面侍應",
+            "start_time": "11:00",
+            "end_time": "15:00",
+            "staff_member_id": srv1["id"],
+            "notes": "午市加派樓面",
+        },
+    )
+    assert create_resp.status_code == 201
+    created = create_resp.json()["shift"]
+    assert created["hours"] == 4.0
+    assert created["staff_name"] == "陳嘉儀"
+    assert created["status"] == "scheduled"
+    after_create_staff = {m["id"]: m for m in create_resp.json()["scheduling"]["staff"]}
+    assert after_create_staff[srv1["id"]]["hours_scheduled_this_week"] == round(srv1_h0 + 4.0, 1)
+
+    # 更換班次人手至周浩然，驗證雙方工時同步調整
+    swap_resp = client.patch(
+        f"/api/tenants/wan-chai-bistro/shifts/{created['shift_id']}",
+        json={"staff_member_id": srv2["id"]},
+    )
+    assert swap_resp.status_code == 200
+    assert swap_resp.json()["shift"]["staff_name"] == "周浩然"
+    after_swap_staff = {m["id"]: m for m in swap_resp.json()["scheduling"]["staff"]}
+    assert after_swap_staff[srv1["id"]]["hours_scheduled_this_week"] == srv1_h0
+    assert after_swap_staff[srv2["id"]]["hours_scheduled_this_week"] == round(srv2_h0 + 4.0, 1)
+
+    # 取消指派轉為待補空缺
+    unassign_resp = client.patch(
+        f"/api/tenants/wan-chai-bistro/shifts/{created['shift_id']}",
+        json={"staff_member_id": None},
+    )
+    assert unassign_resp.status_code == 200
+    assert unassign_resp.json()["shift"]["status"] == "open_gap"
+    after_unassign_staff = {m["id"]: m for m in unassign_resp.json()["scheduling"]["staff"]}
+    assert after_unassign_staff[srv2["id"]]["hours_scheduled_this_week"] == srv2_h0
+
+    # 刪除班次
+    del_resp = client.delete(f"/api/tenants/wan-chai-bistro/shifts/{created['shift_id']}")
+    assert del_resp.status_code == 200
+    assert del_resp.json()["result"]["deleted"] is True
+    remaining_ids = {s["shift_id"] for s in del_resp.json()["scheduling"]["shifts"]}
+    assert created["shift_id"] not in remaining_ids
+

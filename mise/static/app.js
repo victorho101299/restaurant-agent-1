@@ -15,6 +15,16 @@ const state = {
   workspace: null,
   playbooks: [],
   selectedRunId: null,
+  shiftComposer: {
+    open: false,
+    date: "",
+    role: "樓面侍應",
+    daypart: "晚市",
+    start_time: "16:30",
+    end_time: "23:00",
+    staff_member_id: "",
+    notes: "",
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1183,36 +1193,7 @@ function renderOperationsHub() {
     </div>
   `;
 
-  const shiftRows = (w.scheduling.shifts || [])
-    .map(
-      (s) => `
-      <tr>
-        <td class="mono">${escapeHtml(s.shift_date)} · ${escapeHtml(s.daypart)}</td>
-        <td><strong>${escapeHtml(s.role)}</strong></td>
-        <td class="mono">${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}（${s.hours}h）</td>
-        <td>${escapeHtml(s.staff_name || "待編配")}</td>
-        <td><span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span></td>
-        <td class="num">${fmtMoney(s.estimated_cost)}</td>
-        <td class="muted-text">${escapeHtml(s.notes)}</td>
-      </tr>`
-    )
-    .join("");
-
-  $("ops-scheduling").innerHTML = `
-    <div class="surface-block">
-      <div class="block-head">
-        <div>
-          <h2 class="section-title">近期餐廳更表與請假補位預警</h2>
-          <p class="muted-text">待補缺口：${w.scheduling.open_gaps_count} 更 · 已編更預估人工成本：${fmtMoney(w.scheduling.projected_labor_cost_usd)}</p>
-        </div>
-        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">智能生成補位建議</button>
-      </div>
-      <div class="table-wrap"><table class="data-table">
-        <thead><tr><th>日期 / 餐段</th><th>崗位</th><th>更期時段</th><th>當值員工</th><th>狀態</th><th class="num">預估人工</th><th>備註</th></tr></thead>
-        <tbody>${shiftRows}</tbody>
-      </table></div>
-    </div>
-  `;
+  renderSchedulingPane();
 
   const resRows = (w.reservations.reservations || [])
     .map(
@@ -1267,6 +1248,442 @@ function renderOperationsHub() {
       <div class="approval-grid">${revRows}</div>
     </div>
   `;
+}
+
+const DEFAULT_ROLES = ["大廚 / 總廚", "炒鍋師傅", "樓面侍應", "水吧 / 調酒師"];
+const DAYPART_PRESETS = {
+  午市: { start: "11:00", end: "15:00" },
+  晚市: { start: "16:30", end: "23:00" },
+  全日: { start: "11:00", end: "22:00" },
+};
+
+function renderSchedulingPane() {
+  const w = state.workspace;
+  if (!w || !w.scheduling) return;
+  const sched = w.scheduling;
+  const shifts = sched.shifts || [];
+  const staff = sched.staff || [];
+  const weekDays = sched.week_days || [];
+  const canEdit = state.user?.role === "owner" && state.user?.tenant_slug === state.activeSlug;
+
+  // Build ordered list of roles (default 4 + any custom roles)
+  const roleSet = new Set(DEFAULT_ROLES);
+  shifts.forEach((s) => roleSet.add(s.role));
+  staff.forEach((m) => roleSet.add(m.role));
+  const roles = Array.from(roleSet);
+
+  // 1) Original list view rows (top section for direct comparison)
+  const shiftRows = shifts
+    .map(
+      (s) => `
+      <tr>
+        <td class="mono">${escapeHtml(s.shift_date)} · ${escapeHtml(s.daypart)}</td>
+        <td><strong>${escapeHtml(s.role)}</strong></td>
+        <td class="mono">${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}（${s.hours}h）</td>
+        <td>${escapeHtml(s.staff_name || "待編配")}</td>
+        <td><span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span></td>
+        <td class="num">${fmtMoney(s.estimated_cost)}</td>
+        <td class="muted-text">${escapeHtml(s.notes)}</td>
+      </tr>`
+    )
+    .join("");
+
+  // 2) Weekly grid grouping & daily totals
+  const byDayRole = new Map();
+  const dayStats = new Map();
+  weekDays.forEach((d) => dayStats.set(d.date, { count: 0, gaps: 0, cost: 0 }));
+  shifts.forEach((s) => {
+    const key = `${s.shift_date}::${s.role}`;
+    if (!byDayRole.has(key)) byDayRole.set(key, []);
+    byDayRole.get(key).push(s);
+    const st = dayStats.get(s.shift_date);
+    if (st) {
+      st.count += 1;
+      if (s.status === "open_gap" || s.status === "callout") st.gaps += 1;
+      if (s.status === "scheduled" || s.status === "covered") st.cost += Number(s.estimated_cost || 0);
+    }
+  });
+
+  // Sort staff options with matching role first
+  const buildStaffOptions = (role, selectedId) => {
+    const sorted = [...staff].sort((a, b) => {
+      const aMatch = a.role === role ? 0 : 1;
+      const bMatch = b.role === role ? 0 : 1;
+      if (aMatch !== bMatch) return aMatch - bMatch;
+      return a.hours_scheduled_this_week - b.hours_scheduled_this_week;
+    });
+    const opts = [`<option value="" ${!selectedId ? "selected" : ""}>— 待補空缺 —</option>`];
+    sorted.forEach((m) => {
+      const otFlag = m.hours_scheduled_this_week >= 40 ? " · OT" : "";
+      const roleNote = m.role === role ? "" : ` [${m.role}]`;
+      opts.push(
+        `<option value="${escapeHtml(m.id)}" ${m.id === selectedId ? "selected" : ""}>${escapeHtml(m.name)} (${m.hours_scheduled_this_week}h${otFlag})${escapeHtml(roleNote)}</option>`
+      );
+    });
+    return opts.join("");
+  };
+
+  // Inline add-shift composer
+  const comp = state.shiftComposer;
+  const activeDate = comp.date || (weekDays[0]?.date ?? "");
+  const composerHtml =
+    canEdit && comp.open
+      ? `
+      <form id="shift-add-form" class="shift-composer">
+        <div class="shift-composer-head">
+          <strong>新增每週更表班次</strong>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-close-shift-composer">收起</button>
+        </div>
+        <div class="shift-composer-grid">
+          <label>日期
+            <select id="sc-date" required>
+              ${weekDays
+                .map(
+                  (d) =>
+                    `<option value="${escapeHtml(d.date)}" ${d.date === activeDate ? "selected" : ""}>${escapeHtml(d.weekday)} ${escapeHtml(d.label)}${d.is_today ? "（今日）" : ""}</option>`
+                )
+                .join("")}
+            </select>
+          </label>
+          <label>崗位
+            <select id="sc-role" required>
+              ${roles.map((r) => `<option value="${escapeHtml(r)}" ${r === comp.role ? "selected" : ""}>${escapeHtml(r)}</option>`).join("")}
+            </select>
+          </label>
+          <label>餐段
+            <select id="sc-daypart">
+              ${["午市", "晚市", "全日"]
+                .map((dp) => `<option value="${dp}" ${dp === comp.daypart ? "selected" : ""}>${dp}</option>`)
+                .join("")}
+            </select>
+          </label>
+          <label>開始時間
+            <input id="sc-start" type="time" value="${escapeHtml(comp.start_time)}" required />
+          </label>
+          <label>結束時間
+            <input id="sc-end" type="time" value="${escapeHtml(comp.end_time)}" required />
+          </label>
+          <label>指派員工（可留空待補）
+            <select id="sc-staff">
+              ${buildStaffOptions(comp.role, comp.staff_member_id)}
+            </select>
+          </label>
+        </div>
+        <div class="shift-composer-foot">
+          <input id="sc-notes" type="text" placeholder="備註（例如：週末翻檯加人、頂替病假…）" value="${escapeHtml(comp.notes)}" />
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-shift">加入更表</button>
+        </div>
+      </form>
+    `
+      : "";
+
+  // Calendar grid headers
+  const dayHeadersHtml = weekDays
+    .map((d) => {
+      const st = dayStats.get(d.date) || { count: 0, gaps: 0, cost: 0 };
+      return `
+        <th class="roster-day-th ${d.is_today ? "is-today" : ""}">
+          <div class="roster-day-top">
+            <span class="roster-weekday">${escapeHtml(d.weekday)}</span>
+            <span class="mono roster-date">${escapeHtml(d.label)}</span>
+            ${d.is_today ? '<span class="roster-today-pill">今日</span>' : ""}
+          </div>
+          <div class="roster-day-meta mono">
+            <span>${st.count} 更${st.gaps > 0 ? ` · <strong class="roster-gap-num">${st.gaps} 缺</strong>` : ""}</span>
+            <span>${fmtMoneyInt(st.cost)}</span>
+          </div>
+        </th>`;
+    })
+    .join("");
+
+  // Calendar grid rows
+  const gridRowsHtml = roles
+    .map((role) => {
+      const cells = weekDays
+        .map((d) => {
+          const list = byDayRole.get(`${d.date}::${role}`) || [];
+          const cards = list
+            .map((s) => {
+              const isAlert = s.status === "callout" || s.status === "open_gap";
+              const daypartClass = s.daypart === "午市" ? "lunch" : s.daypart === "全日" ? "fullday" : "dinner";
+              return `
+                <div class="shift-card status-${escapeHtml(s.status)}">
+                  <div class="shift-card-top">
+                    <span class="shift-dp ${daypartClass}">${escapeHtml(s.daypart)}</span>
+                    <span class="mono shift-time">${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}</span>
+                    ${
+                      canEdit
+                        ? `<button type="button" class="shift-del-btn" data-delete-shift="${escapeHtml(s.shift_id)}" title="刪除此班次">×</button>`
+                        : ""
+                    }
+                  </div>
+                  ${
+                    canEdit
+                      ? `<select class="shift-staff-select ${isAlert ? "is-unassigned" : ""}" data-assign-shift="${escapeHtml(s.shift_id)}" aria-label="指派當值員工">
+                           ${buildStaffOptions(s.role, s.staff_member_id || "")}
+                         </select>`
+                      : `<div class="shift-staff-readonly">${escapeHtml(s.staff_name || "待編配")}</div>`
+                  }
+                  <div class="shift-card-foot">
+                    <span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span>
+                    <span class="mono muted-text">${s.hours}h · ${fmtMoneyInt(s.estimated_cost)}</span>
+                  </div>
+                  ${s.notes ? `<div class="shift-note" title="${escapeHtml(s.notes)}">${escapeHtml(s.notes)}</div>` : ""}
+                </div>`;
+            })
+            .join("");
+
+          const addBtn = canEdit
+            ? `<button type="button" class="roster-cell-add" data-add-date="${escapeHtml(d.date)}" data-add-role="${escapeHtml(role)}">+ 排班</button>`
+            : "";
+
+          return `<td class="roster-cell ${d.is_today ? "is-today" : ""}">${cards}${addBtn}</td>`;
+        })
+        .join("");
+
+      return `
+        <tr>
+          <th class="roster-role-th">
+            <div class="roster-role-name">${escapeHtml(role)}</div>
+            <div class="muted-text" style="font-size:11px;">${staff.filter((m) => m.role === role).length} 名員工</div>
+          </th>
+          ${cells}
+        </tr>`;
+    })
+    .join("");
+
+  // Staff weekly hours & OT summary strip
+  const staffCardsHtml = staff
+    .map((m) => {
+      const pct = Math.min(100, Math.round((m.hours_scheduled_this_week / Math.max(1, m.max_weekly_hours)) * 100));
+      const otHours = Math.max(0, +(m.hours_scheduled_this_week - 40).toFixed(1));
+      const nearCap = m.hours_scheduled_this_week >= m.max_weekly_hours - 2 && otHours === 0;
+      const fillClass = otHours > 0 ? "danger" : nearCap ? "warn" : "ok";
+      return `
+        <div class="staff-hour-card">
+          <div class="staff-hour-top">
+            <div>
+              <strong>${escapeHtml(m.name)}</strong>
+              <span class="muted-text" style="font-size:11.5px;"> · ${escapeHtml(m.role)}</span>
+            </div>
+            ${
+              otHours > 0
+                ? `<span class="tag danger">OT +${otHours}h</span>`
+                : nearCap
+                  ? `<span class="tag warn">接近上限</span>`
+                  : `<span class="tag ok">正常</span>`
+            }
+          </div>
+          <div class="staff-hour-bar">
+            <div class="staff-hour-fill ${fillClass}" style="width:${pct}%"></div>
+          </div>
+          <div class="staff-hour-meta mono">
+            <span>本週 ${m.hours_scheduled_this_week} / ${m.max_weekly_hours}h</span>
+            <span>${fmtMoneyInt(m.hourly_rate)}/h</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  $("ops-scheduling").innerHTML = `
+    <!-- 原有設計（頂部保留，方便直接對比） -->
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 class="section-title">近期餐廳更表與請假補位預警</h2>
+            <span class="tag">原有清單設計</span>
+          </div>
+          <p class="muted-text">待補缺口：${sched.open_gaps_count} 更 · 已編更預估人工成本：${fmtMoney(sched.projected_labor_cost_usd)}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">智能生成補位建議</button>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>日期 / 餐段</th><th>崗位</th><th>更期時段</th><th>當值員工</th><th>狀態</th><th class="num">預估人工</th><th>備註</th></tr></thead>
+        <tbody>${shiftRows}</tbody>
+      </table></div>
+    </div>
+
+    <!-- 新設計：互動式 7 日每週更表（緊接原有頁面下方作對比） -->
+    <div class="surface-block weekly-roster-block">
+      <div class="block-head">
+        <div>
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <h2 class="section-title">每週互動更表排班矩陣（7 日視圖）</h2>
+            <span class="tag ok">新設計對比 · 可即時編排員工</span>
+          </div>
+          <p class="muted-text">週期：${escapeHtml(sched.window || "")} · 總班次 ${sched.total_shifts} 更 · 待補缺口 ${sched.open_gaps_count} 更 · 預計本週人工 ${fmtMoney(sched.projected_labor_cost_usd)}</p>
+        </div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          ${
+            canEdit
+              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-toggle-shift-composer">${comp.open ? "收起新增表單" : "+ 新增班次"}</button>`
+              : `<span class="tag warn">創辦人只讀巡檢</span>`
+          }
+        </div>
+      </div>
+
+      ${composerHtml}
+
+      <div class="roster-scroll">
+        <table class="weekly-roster-table">
+          <thead>
+            <tr>
+              <th class="roster-corner-th">崗位 / 日期</th>
+              ${dayHeadersHtml}
+            </tr>
+          </thead>
+          <tbody>
+            ${gridRowsHtml}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="staff-hours-section">
+        <div class="eyebrow" style="margin-bottom:8px;">員工本週工時與 OT 加班監察（超過 40h 觸發 1.5× 加班費提示）</div>
+        <div class="staff-hours-grid">
+          ${staffCardsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!canEdit) return;
+
+  // Bind interactive handlers for owner
+  const toggleBtn = $("btn-toggle-shift-composer");
+  if (toggleBtn) {
+    toggleBtn.addEventListener("click", () => {
+      state.shiftComposer.open = !state.shiftComposer.open;
+      if (state.shiftComposer.open && !state.shiftComposer.date && weekDays[0]) {
+        state.shiftComposer.date = weekDays[0].date;
+      }
+      renderSchedulingPane();
+    });
+  }
+
+  const closeBtn = $("btn-close-shift-composer");
+  if (closeBtn) {
+    closeBtn.addEventListener("click", () => {
+      state.shiftComposer.open = false;
+      renderSchedulingPane();
+    });
+  }
+
+  $("ops-scheduling").querySelectorAll(".roster-cell-add").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.shiftComposer.open = true;
+      state.shiftComposer.date = btn.dataset.addDate;
+      state.shiftComposer.role = btn.dataset.addRole;
+      state.shiftComposer.staff_member_id = "";
+      renderSchedulingPane();
+      const form = $("shift-add-form");
+      if (form) form.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+
+  const daypartEl = $("sc-daypart");
+  if (daypartEl) {
+    daypartEl.addEventListener("change", (e) => {
+      const preset = DAYPART_PRESETS[e.target.value];
+      state.shiftComposer.daypart = e.target.value;
+      if (preset) {
+        state.shiftComposer.start_time = preset.start;
+        state.shiftComposer.end_time = preset.end;
+        if ($("sc-start")) $("sc-start").value = preset.start;
+        if ($("sc-end")) $("sc-end").value = preset.end;
+      }
+    });
+  }
+
+  const roleEl = $("sc-role");
+  if (roleEl) {
+    roleEl.addEventListener("change", (e) => {
+      state.shiftComposer.role = e.target.value;
+      if ($("sc-staff")) {
+        $("sc-staff").innerHTML = buildStaffOptions(e.target.value, "");
+      }
+    });
+  }
+
+  const addForm = $("shift-add-form");
+  if (addForm) {
+    addForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = $("btn-submit-shift");
+      btn.disabled = true;
+      btn.textContent = "儲存中…";
+      try {
+        const payload = {
+          shift_date: $("sc-date").value,
+          role: $("sc-role").value,
+          daypart: $("sc-daypart").value,
+          start_time: $("sc-start").value,
+          end_time: $("sc-end").value,
+          staff_member_id: $("sc-staff").value || null,
+          notes: $("sc-notes").value.trim(),
+        };
+        const res = await api(`/api/tenants/${state.activeSlug}/shifts`, {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        state.workspace.scheduling = res.scheduling;
+        state.shiftComposer.open = false;
+        state.shiftComposer.notes = "";
+        state.shiftComposer.staff_member_id = "";
+        renderKpiStrip();
+        renderSchedulingPane();
+        showToast("已新增班次並同步更新更表與員工工時。");
+      } catch (err) {
+        showToast(`新增班次失敗：${err.message}`);
+      } finally {
+        if ($("btn-submit-shift")) {
+          $("btn-submit-shift").disabled = false;
+          $("btn-submit-shift").textContent = "加入更表";
+        }
+      }
+    });
+  }
+
+  $("ops-scheduling").querySelectorAll("[data-assign-shift]").forEach((sel) => {
+    sel.addEventListener("change", async (e) => {
+      const shiftId = sel.dataset.assignShift;
+      const staffMemberId = e.target.value || null;
+      sel.disabled = true;
+      try {
+        const res = await api(`/api/tenants/${state.activeSlug}/shifts/${shiftId}`, {
+          method: "PATCH",
+          body: JSON.stringify({ staff_member_id: staffMemberId }),
+        });
+        state.workspace.scheduling = res.scheduling;
+        renderKpiStrip();
+        renderSchedulingPane();
+        showToast(staffMemberId ? `已安排「${res.shift.staff_name}」當值並更新本週工時。` : "已取消當值人手，班次轉為待補空缺。");
+      } catch (err) {
+        showToast(`編更更新失敗：${err.message}`);
+        renderSchedulingPane();
+      }
+    });
+  });
+
+  $("ops-scheduling").querySelectorAll("[data-delete-shift]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const shiftId = btn.dataset.deleteShift;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/tenants/${state.activeSlug}/shifts/${shiftId}`, {
+          method: "DELETE",
+        });
+        state.workspace.scheduling = res.scheduling;
+        renderKpiStrip();
+        renderSchedulingPane();
+        showToast("已刪除班次並歸還該員工本週工時。");
+      } catch (err) {
+        showToast(`刪除班次失敗：${err.message}`);
+        btn.disabled = false;
+      }
+    });
+  });
 }
 
 function renderPolicyAndAudit() {

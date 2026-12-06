@@ -61,3 +61,18 @@ class ApprovalDecisionRequest(BaseModel):
 class FleetPlaybookRequest(BaseModel):
     playbook_id: str
     tenant_slugs: list[str] | None = None
+
+
+class ShiftCreateRequest(BaseModel):
+    shift_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
+    daypart: Literal["午市", "晚市", "全日"] = "晚市"
+    role: str = Field(..., min_length=1, max_length=48)
+    start_time: str = Field(default="16:30", pattern=r"^\d{2}:\d{2}$")
+    end_time: str = Field(default="23:00", pattern=r"^\d{2}:\d{2}$")
+    staff_member_id: str | None = None
+    notes: str = Field(default="", max_length=300)
+
+
+class ShiftUpdateRequest(BaseModel):
+    staff_member_id: str | None = None
+    notes: str | None = Field(default=None, max_length=300)
