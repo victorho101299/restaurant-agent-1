@@ -947,10 +947,11 @@ function renderRecentRuns() {
           <span class="run-item-title">${escapeHtml(title)}</span>
           <span class="run-item-time mono">${escapeHtml(timeStr)}</span>
         </div>
-        <div class="run-item-meta">
-          <span>${r.steps_count} 步${r.approvals_created > 0 ? ` · 送審 ${r.approvals_created} 項` : ""}</span>
-          <span class="mono">${fmtMoney(r.estimated_cost_usd)}</span>
-        </div>
+        ${
+          r.approvals_created > 0
+            ? `<div class="run-item-meta"><span>送審 ${r.approvals_created} 項</span></div>`
+            : ""
+        }
       </button>
     `;
     })
