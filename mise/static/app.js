@@ -1694,7 +1694,7 @@ function renderSchedulingPane() {
         state.shiftComposer.open = false;
         state.shiftComposer.notes = "";
         state.shiftComposer.staff_member_id = "";
-        renderKpiStrip();
+        renderOwnerKpis();
         renderSchedulingPane();
         showToast("已新增班次並同步更新更表與員工工時。");
       } catch (err) {
@@ -1719,7 +1719,7 @@ function renderSchedulingPane() {
           body: JSON.stringify({ staff_member_id: staffMemberId }),
         });
         state.workspace.scheduling = res.scheduling;
-        renderKpiStrip();
+        renderOwnerKpis();
         renderSchedulingPane();
         showToast(staffMemberId ? `已安排「${res.shift.staff_name}」當值並更新本週工時。` : "已取消當值人手，班次轉為待補空缺。");
       } catch (err) {
@@ -1738,7 +1738,7 @@ function renderSchedulingPane() {
           method: "DELETE",
         });
         state.workspace.scheduling = res.scheduling;
-        renderKpiStrip();
+        renderOwnerKpis();
         renderSchedulingPane();
         showToast("已刪除班次並歸還該員工本週工時。");
       } catch (err) {
