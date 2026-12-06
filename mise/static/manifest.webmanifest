@@ -1,10 +1,27 @@
 {
+  "id": "/",
   "name": "備膳智腦 · 香港餐飲智能營運中樞",
   "short_name": "備膳智腦",
   "start_url": "/",
+  "scope": "/",
   "display": "standalone",
+  "orientation": "portrait-primary",
   "background_color": "#faf8f4",
   "theme_color": "#1e3a2f",
   "lang": "zh-HK",
-  "description": "香港獨立餐廳老闆專屬 AI 營運助手與審批中心"
+  "description": "香港獨立餐廳老闆專屬 AI 營運助手與審批中心",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
 }

@@ -229,6 +229,15 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             return {"message": "Mise API is running. Visit /docs for OpenAPI."}
         return FileResponse(index_file)
 
+    @app.get("/sw.js", include_in_schema=False)
+    def serve_service_worker():
+        sw_file = STATIC_DIR / "sw.js"
+        return FileResponse(
+            sw_file,
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+        )
+
     # Separated portal entry routes
     @app.get("/", include_in_schema=False)
     @app.get("/login", include_in_schema=False)

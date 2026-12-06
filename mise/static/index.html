@@ -8,6 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="備膳智腦" />
   <link rel="manifest" href="/static/manifest.webmanifest" />
+  <link rel="apple-touch-icon" sizes="192x192" href="/static/icon-192.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png" />
   <title>備膳智腦 · 香港餐飲智能營運中樞</title>
   <meta name="description" content="專為一人公司服務 10-25 間香港獨立餐廳設計的多租戶營運智能體平台，涵蓋供應商叫貨、核心成本覆盤、更表補位及 OpenRice/Google 口碑管理。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -162,6 +164,7 @@
           </div>
           <button id="btn-logout" class="btn btn-secondary btn-sm">登出</button>
         </div>
+        <button id="btn-install-pwa" type="button" class="btn btn-secondary btn-sm hidden" style="margin-top:8px; width:100%;" onclick="installPwaApp()">安裝至主畫面 App</button>
         <div class="runtime-pill" style="margin-top:10px;">
           <span class="status-dot"></span>
           <span id="runtime-status-text">正在檢測模型引擎…</span>

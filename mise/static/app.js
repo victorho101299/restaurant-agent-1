@@ -1326,4 +1326,29 @@ function renderFounderView() {
 }
 
 window.triggerPlaybook = triggerPlaybook;
+
+let deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const btn = $("btn-install-pwa");
+  if (btn) btn.classList.remove("hidden");
+});
+
+window.installPwaApp = async function () {
+  if (!deferredInstallPrompt) return;
+  deferredInstallPrompt.prompt();
+  const { outcome } = await deferredInstallPrompt.userChoice;
+  deferredInstallPrompt = null;
+  const btn = $("btn-install-pwa");
+  if (btn) btn.classList.add("hidden");
+  if (outcome === "accepted") showToast("已加入主畫面 App！");
+};
+
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  });
+}
+
 document.addEventListener("DOMContentLoaded", init);
