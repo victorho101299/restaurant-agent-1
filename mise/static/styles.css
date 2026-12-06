@@ -918,6 +918,11 @@ textarea:focus {
   font-size: 13px;
 }
 
+body.modal-open {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -925,6 +930,9 @@ textarea:focus {
   display: grid;
   place-items: center;
   padding: 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   z-index: 100;
 }
 
@@ -934,19 +942,46 @@ textarea:focus {
   padding: 24px 26px;
   max-width: 580px;
   width: 100%;
+  max-height: calc(100dvh - 40px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   box-shadow: var(--shadow-modal);
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
+.modal-head {
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between;
+  position: sticky;
+  top: -24px;
+  margin: -24px -26px 0;
+  padding: 18px 26px 14px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+  z-index: 2;
+}
+
 .icon-close {
   border: none;
-  background: none;
-  font-size: 24px;
+  background: var(--bg-subtle);
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
   line-height: 1;
-  color: var(--ink-muted);
+  color: var(--ink-secondary);
   cursor: pointer;
+  flex-shrink: 0;
+}
+
+.icon-close:hover {
+  background: var(--border-hairline);
+  color: var(--ink-primary);
 }
 
 .modal-actions {
@@ -1334,6 +1369,31 @@ textarea:focus {
   .inspect-banner {
     flex-direction: column;
     align-items: flex-start;
+  }
+
+  .modal-backdrop {
+    padding: 12px 12px calc(16px + env(safe-area-inset-bottom));
+    align-items: start;
+  }
+
+  .modal-card {
+    padding: 18px 16px calc(20px + env(safe-area-inset-bottom));
+    max-height: calc(100dvh - 28px);
+    border-radius: var(--radius-md);
+  }
+
+  .modal-head {
+    top: -18px;
+    margin: -18px -16px 0;
+    padding: 14px 16px 12px;
+  }
+
+  .modal-actions {
+    flex-direction: column-reverse;
+  }
+
+  .modal-actions .btn {
+    width: 100%;
   }
 
   .toast {

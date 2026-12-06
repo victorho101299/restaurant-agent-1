@@ -25,6 +25,8 @@ const state = {
     staff_member_id: "",
     notes: "",
   },
+  onboardModalOpen: false,
+  closingModalViaHistory: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -222,17 +224,73 @@ function navigateTo(path, replace = false) {
   }
 }
 
+function hideOnboardModalDom() {
+  state.onboardModalOpen = false;
+  const modal = $("onboard-modal");
+  if (modal) modal.classList.add("hidden");
+  document.body.classList.remove("modal-open");
+}
+
+function openOnboardModal() {
+  if (state.onboardModalOpen) return;
+  state.onboardModalOpen = true;
+  const modal = $("onboard-modal");
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.scrollTop = 0;
+    const card = modal.querySelector(".modal-card");
+    if (card) card.scrollTop = 0;
+  }
+  document.body.classList.add("modal-open");
+  if (window.history.state?.modal !== "onboard") {
+    const nextState = { ...(window.history.state || {}), modal: "onboard" };
+    window.history.pushState(nextState, "", window.location.pathname + window.location.search);
+  }
+}
+
+function closeOnboardModal() {
+  const hadHistoryEntry = window.history.state?.modal === "onboard";
+  hideOnboardModalDom();
+  if (hadHistoryEntry) {
+    state.closingModalViaHistory = true;
+    window.history.back();
+  }
+}
+
 /* --------------------------------------------------------------------------
  * 啟動與認證流程
  * -------------------------------------------------------------------------- */
 
 async function init() {
   bindEvents();
-  window.addEventListener("popstate", () => bootstrapForCurrentRoute());
+  if (window.history.state?.modal === "onboard") {
+    const cleaned = { ...(window.history.state || {}) };
+    delete cleaned.modal;
+    window.history.replaceState(cleaned, "", window.location.pathname + window.location.search);
+  }
+  window.addEventListener("popstate", () => {
+    if (state.closingModalViaHistory) {
+      state.closingModalViaHistory = false;
+      hideOnboardModalDom();
+      return;
+    }
+    if (state.onboardModalOpen) {
+      hideOnboardModalDom();
+      return;
+    }
+    hideOnboardModalDom();
+    bootstrapForCurrentRoute();
+  });
+  window.addEventListener("pageshow", () => {
+    if (window.history.state?.modal !== "onboard") {
+      hideOnboardModalDom();
+    }
+  });
   await bootstrapForCurrentRoute();
 }
 
 async function bootstrapForCurrentRoute() {
+  hideOnboardModalDom();
   const route = parseRoute();
   try {
     const me = await api("/api/auth/me");
@@ -490,6 +548,7 @@ async function loadWorkspace(slug) {
 
 function switchView(viewName) {
   if (viewName === "founder" && state.user?.role !== "founder") return;
+  hideOnboardModalDom();
   state.view = viewName;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     b.classList.toggle("active", b.dataset.view === viewName);
@@ -698,12 +757,16 @@ function bindEvents() {
     }
   });
 
-  const openModal = () => $("onboard-modal").classList.remove("hidden");
-  const closeModal = () => $("onboard-modal").classList.add("hidden");
-  $("btn-open-onboard").addEventListener("click", openModal);
-  $("btn-founder-onboard").addEventListener("click", openModal);
-  $("btn-close-modal").addEventListener("click", closeModal);
-  $("btn-cancel-modal").addEventListener("click", closeModal);
+  $("btn-open-onboard").addEventListener("click", openOnboardModal);
+  $("btn-founder-onboard").addEventListener("click", openOnboardModal);
+  $("btn-close-modal").addEventListener("click", closeOnboardModal);
+  $("btn-cancel-modal").addEventListener("click", closeOnboardModal);
+  $("onboard-modal").addEventListener("click", (e) => {
+    if (e.target === $("onboard-modal")) closeOnboardModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && state.onboardModalOpen) closeOnboardModal();
+  });
 
   $("onboard-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -726,7 +789,7 @@ function bindEvents() {
         method: "POST",
         body: JSON.stringify(payload),
       });
-      closeModal();
+      closeOnboardModal();
       $("onboard-form").reset();
       state.demoDirectory = null;
       await refreshFounder();
