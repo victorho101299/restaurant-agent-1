@@ -1984,3 +1984,204 @@ body.modal-open {
   color: var(--ink-secondary);
 }
 
+/* ==========================================================================
+ * AI Conversational Shift Scheduling Bar (AI 對話編更助手)
+ * ========================================================================== */
+
+.ai-shift-bar {
+  background: linear-gradient(180deg, var(--brand-tint) 0%, var(--bg-canvas) 100%);
+  border: 1px solid #c9d9d1;
+  border-left: 3px solid var(--brand);
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-shift-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-shift-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-shift-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--brand);
+  color: #faf8f4;
+  white-space: nowrap;
+}
+
+.ai-shift-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-shift-input {
+  flex: 1;
+  min-width: 0;
+  padding: 9px 12px;
+  font-size: 13px;
+  background: var(--bg-surface);
+  border-color: #c5d4cd;
+}
+
+.ai-shift-input:focus {
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(30, 58, 47, 0.14);
+}
+
+.ai-shift-submit {
+  padding: 9px 16px;
+  font-size: 13px;
+  flex-shrink: 0;
+}
+
+.ai-shift-chips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ai-shift-chip {
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+  font-size: 11.5px;
+  padding: 4px 10px;
+}
+
+.ai-shift-chip:hover {
+  background: var(--brand);
+  color: #faf8f4;
+  border-color: var(--brand);
+}
+
+.ai-shift-reply {
+  margin-top: 2px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-shadow: var(--shadow-subtle);
+}
+
+.ai-shift-reply.has-approval {
+  border-color: #e4c798;
+  background: #fffdf8;
+}
+
+.ai-shift-reply-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-shift-reply-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+  flex-wrap: wrap;
+}
+
+.ai-shift-reply-prompt {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 480px;
+}
+
+.ai-shift-reply-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ai-shift-toggle {
+  font-size: 12px;
+}
+
+.ai-shift-dismiss {
+  font-size: 16px;
+  padding: 0 4px;
+}
+
+.ai-shift-reply-body {
+  font-size: 13px;
+  line-height: 1.6;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ai-shift-reply-body p {
+  margin: 0 0 6px;
+}
+
+.ai-shift-reply-body p:last-child,
+.ai-shift-reply-body ul:last-child {
+  margin-bottom: 0;
+}
+
+.ai-shift-reply-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.ai-shift-approval-btn {
+  background: var(--warn);
+  color: #ffffff;
+}
+
+.ai-shift-approval-btn:hover:not(:disabled) {
+  background: #7f490e;
+}
+
+@media (max-width: 640px) {
+  .ai-shift-bar {
+    padding: 12px;
+  }
+
+  .ai-shift-form {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ai-shift-submit {
+    width: 100%;
+  }
+
+  .ai-shift-reply-prompt {
+    max-width: 220px;
+  }
+}
+
+

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from mise.connectors.interfaces import ConnectorBundle
 from mise.domain import inventory, scheduling
-from mise.models import ApprovalRequest, AuditLog, GuestReview, MenuItem, RestaurantTenant
+from mise.models import ApprovalRequest, AuditLog, GuestReview, MenuItem, RestaurantTenant, ShiftAssignment
 
 
 @dataclass(frozen=True)
@@ -135,6 +135,156 @@ class PolicyEngine:
                 decision="allow",
                 reason="是次補位未觸發加班，符合人工成本護欄，自動透過 WhatsApp 通知員工。",
                 estimated_dollar_impact=cost,
+                title=title,
+                summary=summary,
+            )
+
+        if tool_name == "schedule_staff_shift":
+            shift_date = str(args.get("shift_date", ""))
+            daypart = str(args.get("daypart") or "晚市")
+            role = str(args.get("role") or "樓面侍應")
+            start_time = str(args.get("start_time") or "16:30")
+            end_time = str(args.get("end_time") or "23:00")
+            staff_id = args.get("staff_member_id")
+            staff_name = args.get("staff_name")
+
+            info = scheduling.evaluate_new_shift_schedule(
+                db=db,
+                tenant=tenant,
+                shift_date_str=shift_date,
+                daypart=daypart,
+                role=role,
+                start_time=start_time,
+                end_time=end_time,
+                staff_member_id=str(staff_id) if staff_id else None,
+                staff_name=str(staff_name) if staff_name else None,
+            )
+            member = info["member"]
+            ot = info["overtime_hours"]
+            cost = info["estimated_cost"]
+            staff_label = member.name if member is not None else "待補空缺"
+            title = f"新增排班（{staff_label}）：{info['shift_date']} {daypart} {role}"
+            if member is not None:
+                summary = (
+                    f"更期 {start_time}-{end_time}（{info['hours']}h），指派 {member.name}。"
+                    f"編更後本週累計工時 {info['projected_weekly_hours']}h"
+                    f"（觸發加班 OT {ot}h，預估本更人工 HK${cost:,.2f}）。"
+                )
+            else:
+                summary = (
+                    f"更期 {start_time}-{end_time}（{info['hours']}h），暫設為待補空缺"
+                    f"（預估本更人工 HK${cost:,.2f}）。"
+                )
+
+            if mode == "advisory":
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason="現時餐廳處於「顧問模式」，新增班次須老闆批核。",
+                    estimated_dollar_impact=cost,
+                    title=title,
+                    summary=summary,
+                )
+            if ot > 0 and tenant.require_approval_for_overtime:
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason=f"新增此班次將令 {staff_label} 觸發 {ot}h 加班工時（1.5倍 OT 薪金），加班審批護欄已攔截。",
+                    estimated_dollar_impact=cost,
+                    title=title,
+                    summary=summary,
+                )
+            return PolicyDecision(
+                decision="allow",
+                reason=(
+                    "是次排班未觸發加班，符合人工成本護欄，自動寫入每週更表並透過 WhatsApp 通知員工。"
+                    if member is not None
+                    else "新增待補空缺班次未觸發加班，自動寫入每週更表。"
+                ),
+                estimated_dollar_impact=cost,
+                title=title,
+                summary=summary,
+            )
+
+        if tool_name == "reassign_staff_shift":
+            shift_id = str(args.get("shift_id", ""))
+            staff_id = args.get("staff_member_id")
+            staff_name = args.get("staff_name")
+
+            info = scheduling.evaluate_shift_reassignment(
+                db=db,
+                tenant=tenant,
+                shift_id=shift_id,
+                staff_member_id=str(staff_id) if staff_id else None,
+                staff_name=str(staff_name) if staff_name else None,
+            )
+            shift = info["shift"]
+            prev_member = info["prev_member"]
+            new_member = info["new_member"]
+            ot = info["overtime_hours"]
+            cost = info["estimated_cost"]
+            prev_label = prev_member.name if prev_member is not None else "待補缺口"
+            new_label = new_member.name if new_member is not None else "待補空缺"
+            title = f"調更安排（{prev_label} → {new_label}）：{shift.shift_date.isoformat()} {shift.daypart} {shift.role}"
+            if new_member is not None:
+                summary = (
+                    f"更期 {shift.start_time}-{shift.end_time}（{shift.hours}h），由「{prev_label}」改由「{new_member.name}」當值。"
+                    f"編更後本週累計工時 {info['projected_weekly_hours']}h"
+                    f"（觸發加班 OT {ot}h，預估本更人工 HK${cost:,.2f}）。"
+                )
+            else:
+                summary = (
+                    f"更期 {shift.start_time}-{shift.end_time}（{shift.hours}h），取消原當值員工「{prev_label}」並改為待補空缺。"
+                )
+
+            if mode == "advisory":
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason="現時餐廳處於「顧問模式」，更表調更須老闆批核。",
+                    estimated_dollar_impact=cost,
+                    title=title,
+                    summary=summary,
+                )
+            if ot > 0 and tenant.require_approval_for_overtime:
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason=f"是次調更將令 {new_label} 觸發 {ot}h 加班工時（1.5倍 OT 薪金），加班審批護欄已攔截。",
+                    estimated_dollar_impact=cost,
+                    title=title,
+                    summary=summary,
+                )
+            return PolicyDecision(
+                decision="allow",
+                reason="是次調更未觸發加班，符合人工成本護欄，自動更新更表並透過 WhatsApp 通知員工。",
+                estimated_dollar_impact=cost,
+                title=title,
+                summary=summary,
+            )
+
+        if tool_name == "remove_staff_shift":
+            shift_id = str(args.get("shift_id", ""))
+            shift = db.scalar(
+                select(ShiftAssignment).where(
+                    ShiftAssignment.id == shift_id,
+                    ShiftAssignment.tenant_id == tenant.id,
+                )
+            )
+            if shift is None:
+                raise ValueError(f"找不到班次 '{shift_id}'。")
+            staff_label = shift.staff_name or "待補缺口"
+            title = f"取消班次：{shift.shift_date.isoformat()} {shift.daypart} {shift.role}（{staff_label}）"
+            summary = (
+                f"刪除更期 {shift.start_time}-{shift.end_time}（{shift.hours}h），"
+                f"原當值：{staff_label}，並同步歸還員工本週已計工時。"
+            )
+            if mode == "advisory":
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason="現時餐廳處於「顧問模式」，取消班次須老闆批核。",
+                    title=title,
+                    summary=summary,
+                )
+            return PolicyDecision(
+                decision="allow",
+                reason="取消班次未增加加班成本，自動更新每週更表並歸還員工工時。",
                 title=title,
                 summary=summary,
             )

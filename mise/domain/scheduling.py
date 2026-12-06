@@ -446,3 +446,295 @@ def delete_shift_assignment(
     )
     db.flush()
     return {"deleted": True, **details}
+
+
+def _resolve_staff_member(
+    db: Session,
+    tenant: RestaurantTenant,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
+) -> StaffMember | None:
+    """依員工 ID 或姓名（精確／模糊）於單一餐廳租戶內解析員工記錄。"""
+    if staff_member_id:
+        member = db.scalar(
+            select(StaffMember).where(
+                StaffMember.id == staff_member_id,
+                StaffMember.tenant_id == tenant.id,
+            )
+        )
+        if member is None:
+            raise ValueError(f"找不到員工 '{staff_member_id}'，無法編更。")
+        return member
+
+    if staff_name and staff_name.strip():
+        query = staff_name.strip()
+        query_l = query.lower()
+        candidates = list(
+            db.scalars(
+                select(StaffMember)
+                .where(StaffMember.tenant_id == tenant.id)
+                .order_by(StaffMember.active.desc(), StaffMember.name)
+            ).all()
+        )
+        for m in candidates:
+            if m.name.strip().lower() == query_l:
+                return m
+        for m in candidates:
+            m_l = m.name.strip().lower()
+            if query_l in m_l or m_l in query_l:
+                return m
+        raise ValueError(f"找不到名為「{query}」的員工，請確認員工名單。")
+
+    return None
+
+
+def evaluate_new_shift_schedule(
+    db: Session,
+    tenant: RestaurantTenant,
+    shift_date_str: str,
+    daypart: str,
+    role: str,
+    start_time: str,
+    end_time: str,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
+) -> dict[str, Any]:
+    """於新增班次前評估本週累計工時、加班（OT）時數及預估人工開支。"""
+    s_date = date.fromisoformat(shift_date_str)
+    hours = _compute_hours(start_time, end_time)
+    member = _resolve_staff_member(db, tenant, staff_member_id=staff_member_id, staff_name=staff_name)
+
+    if member is not None:
+        projected_weekly_hours = round(member.hours_scheduled_this_week + hours, 1)
+        overtime_hours = round(min(hours, max(0.0, projected_weekly_hours - 40.0)), 1)
+        regular_hours = round(max(0.0, hours - overtime_hours), 1)
+        estimated_cost = round(regular_hours * member.hourly_rate + overtime_hours * member.hourly_rate * 1.5, 2)
+    else:
+        projected_weekly_hours = 0.0
+        overtime_hours = 0.0
+        estimated_cost = round(hours * 82.0, 2)
+
+    return {
+        "shift_date": s_date.isoformat(),
+        "daypart": daypart,
+        "role": role,
+        "start_time": start_time,
+        "end_time": end_time,
+        "hours": hours,
+        "member": member,
+        "projected_weekly_hours": projected_weekly_hours,
+        "overtime_hours": overtime_hours,
+        "estimated_cost": estimated_cost,
+    }
+
+
+def evaluate_shift_reassignment(
+    db: Session,
+    tenant: RestaurantTenant,
+    shift_id: str,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
+) -> dict[str, Any]:
+    """於調更／換人前評估新當值員工的本週工時、加班（OT）影響及人工成本。"""
+    shift = db.scalar(
+        select(ShiftAssignment).where(
+            ShiftAssignment.id == shift_id,
+            ShiftAssignment.tenant_id == tenant.id,
+        )
+    )
+    if shift is None:
+        raise ValueError(f"找不到班次 '{shift_id}'。")
+
+    prev_member: StaffMember | None = None
+    if shift.staff_member_id:
+        prev_member = db.scalar(
+            select(StaffMember).where(
+                StaffMember.id == shift.staff_member_id,
+                StaffMember.tenant_id == tenant.id,
+            )
+        )
+
+    new_member = _resolve_staff_member(db, tenant, staff_member_id=staff_member_id, staff_name=staff_name)
+
+    if new_member is not None:
+        if prev_member is not None and prev_member.id == new_member.id:
+            projected_weekly_hours = round(new_member.hours_scheduled_this_week, 1)
+            overtime_hours = 0.0
+            estimated_cost = round(shift.hours * new_member.hourly_rate, 2)
+        else:
+            projected_weekly_hours = round(new_member.hours_scheduled_this_week + shift.hours, 1)
+            overtime_hours = round(min(shift.hours, max(0.0, projected_weekly_hours - 40.0)), 1)
+            regular_hours = round(max(0.0, shift.hours - overtime_hours), 1)
+            estimated_cost = round(
+                regular_hours * new_member.hourly_rate + overtime_hours * new_member.hourly_rate * 1.5, 2
+            )
+    else:
+        projected_weekly_hours = 0.0
+        overtime_hours = 0.0
+        estimated_cost = 0.0
+
+    return {
+        "shift": shift,
+        "prev_member": prev_member,
+        "new_member": new_member,
+        "projected_weekly_hours": projected_weekly_hours,
+        "overtime_hours": overtime_hours,
+        "estimated_cost": estimated_cost,
+    }
+
+
+def schedule_shift_via_agent(
+    db: Session,
+    tenant: RestaurantTenant,
+    connectors: ConnectorBundle,
+    shift_date: str,
+    daypart: str = "晚市",
+    role: str = "樓面侍應",
+    start_time: str = "16:30",
+    end_time: str = "23:00",
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
+    notes: str = "",
+    actor: str = "agent",
+) -> dict[str, Any]:
+    """由智能體新增排班並透過 WhatsApp 通知指定員工。"""
+    info = evaluate_new_shift_schedule(
+        db=db,
+        tenant=tenant,
+        shift_date_str=shift_date,
+        daypart=daypart,
+        role=role,
+        start_time=start_time,
+        end_time=end_time,
+        staff_member_id=staff_member_id,
+        staff_name=staff_name,
+    )
+    member: StaffMember | None = info["member"]
+    created = create_shift_assignment(
+        db=db,
+        tenant=tenant,
+        shift_date_str=info["shift_date"],
+        daypart=daypart,
+        role=role,
+        start_time=start_time,
+        end_time=end_time,
+        staff_member_id=member.id if member else None,
+        notes=notes,
+        actor=actor,
+    )
+
+    if member is not None:
+        shift_summary = f"{created['shift_date']} {daypart} {role} ({start_time}-{end_time})"
+        receipt = connectors.messaging.notify_staff_shift(
+            tenant_slug=tenant.slug,
+            staff_name=member.name,
+            phone=member.phone,
+            shift_summary=shift_summary,
+        )
+        notification = receipt.message
+    else:
+        notification = f"已新增待補空缺更期：{created['shift_date']} {daypart} {role}（{start_time}-{end_time}，{created['hours']}h）。"
+
+    return {
+        **created,
+        "projected_weekly_hours": info["projected_weekly_hours"],
+        "overtime_hours": info["overtime_hours"],
+        "estimated_cost": info["estimated_cost"],
+        "notification": notification,
+    }
+
+
+def reassign_shift_via_agent(
+    db: Session,
+    tenant: RestaurantTenant,
+    connectors: ConnectorBundle,
+    shift_id: str,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
+    notes: str | None = None,
+    actor: str = "agent",
+) -> dict[str, Any]:
+    """由智能體調更／換人並透過 WhatsApp 通知新當值員工。"""
+    info = evaluate_shift_reassignment(
+        db=db,
+        tenant=tenant,
+        shift_id=shift_id,
+        staff_member_id=staff_member_id,
+        staff_name=staff_name,
+    )
+    shift: ShiftAssignment = info["shift"]
+    prev_member: StaffMember | None = info["prev_member"]
+    new_member: StaffMember | None = info["new_member"]
+
+    updated = reassign_shift_staff(
+        db=db,
+        tenant=tenant,
+        shift_id=shift_id,
+        staff_member_id=new_member.id if new_member else None,
+        notes=notes,
+        actor=actor,
+    )
+
+    if new_member is not None:
+        shift_summary = f"{updated['shift_date']} {updated['daypart']} {updated['role']} ({shift.start_time}-{shift.end_time})"
+        receipt = connectors.messaging.notify_staff_shift(
+            tenant_slug=tenant.slug,
+            staff_name=new_member.name,
+            phone=new_member.phone,
+            shift_summary=shift_summary,
+        )
+        notification = receipt.message
+    else:
+        prev_label = prev_member.name if prev_member else "未指派"
+        notification = (
+            f"已取消原當值員工（{prev_label}），並將 {updated['shift_date']} {updated['daypart']} "
+            f"{updated['role']}（{shift.start_time}-{shift.end_time}）設為待補缺口。"
+        )
+
+    return {
+        **updated,
+        "start_time": shift.start_time,
+        "end_time": shift.end_time,
+        "hours": shift.hours,
+        "previous_staff_name": prev_member.name if prev_member else None,
+        "projected_weekly_hours": info["projected_weekly_hours"],
+        "overtime_hours": info["overtime_hours"],
+        "estimated_cost": info["estimated_cost"],
+        "notification": notification,
+    }
+
+
+def remove_shift_via_agent(
+    db: Session,
+    tenant: RestaurantTenant,
+    shift_id: str,
+    actor: str = "agent",
+) -> dict[str, Any]:
+    """由智能體取消並刪除指定班次，同時歸還員工本週工時。"""
+    sh = db.scalar(
+        select(ShiftAssignment).where(
+            ShiftAssignment.id == shift_id,
+            ShiftAssignment.tenant_id == tenant.id,
+        )
+    )
+    daypart = sh.daypart if sh is not None else ""
+    start_time = sh.start_time if sh is not None else ""
+    end_time = sh.end_time if sh is not None else ""
+    hours = sh.hours if sh is not None else 0.0
+
+    deleted = delete_shift_assignment(db=db, tenant=tenant, shift_id=shift_id, actor=actor)
+    staff_label = deleted.get("staff_name") or "待補缺口"
+    time_span = f"{start_time}-{end_time}，" if start_time and end_time else ""
+    notification = (
+        f"已取消並刪除班次：{deleted['shift_date']} {daypart} {deleted['role']}"
+        f"（{time_span}原當值：{staff_label}），已同步歸還本週工時。"
+    )
+    return {
+        **deleted,
+        "daypart": daypart,
+        "start_time": start_time,
+        "end_time": end_time,
+        "hours": hours,
+        "notification": notification,
+    }
+

@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from mise.config import Settings, get_settings
 from mise.connectors.interfaces import ConnectorBundle, get_default_connectors
+from mise.domain.scheduling import WEEKDAY_ZH
 from mise.harness.llm import build_llm_adapter
 from mise.harness.policy import PolicyEngine, create_or_reuse_approval
 from mise.harness.registry import ToolRegistry, build_default_registry
@@ -15,10 +16,12 @@ from mise.models import AgentRun, AgentStep, RestaurantTenant
 
 
 def build_restaurant_system_prompt(tenant: RestaurantTenant) -> str:
+    today = date.today()
+    weekday_zh = WEEKDAY_ZH[today.weekday()]
     return (
         f"你是「備膳智腦（Mise）」，專為香港獨立餐飲商戶打造的營運智能體副駕駛，現正服務餐廳「{tenant.name}」"
         f"（菜系：{tenant.concept}，{tenant.seats} 座，{tenant.city}，老闆：{tenant.owner_name}）。\n"
-        f"今日日期：{date.today().isoformat()}。\n"
+        f"今日日期：{today.isoformat()}（{weekday_zh}）。\n"
         f"餐廳營運紅線：\n"
         f"- 目標食材成本率：{tenant.target_food_cost_pct}%\n"
         f"- 目標人工成本率：{tenant.target_labor_cost_pct}%\n"
@@ -31,7 +34,9 @@ def build_restaurant_system_prompt(tenant: RestaurantTenant) -> str:
         "工作準則：\n"
         "1. 嚴禁憑空推算數據，回應或建議前必須先調用工具查閱餐廳實時 POS、庫存、更表及食評資料。\n"
         "2. 嚴格遵守人工審批機制：若工具返回 status='pending_approval'，必須清楚告知老闆該項目已送入審批隊列等待批核，切勿聲稱已發單或已發佈。\n"
-        "3. 以資深香港餐飲營運經理兼財務顧問的口吻，簡潔務實輸出繁體中文簡報，重點關注核心成本率、鮮貨報損、人手編更、OpenRice/Google 口碑及熟客回頭率。"
+        "3. 對話式排班：老闆可直接以自然語言新增、調更、補位或取消班次；請先調用 get_shift_schedule 查閱未來 7 日更表及員工本週工時，"
+        "再按需要調用 schedule_staff_shift、reassign_staff_shift、remove_staff_shift 或 assign_shift_coverage 執行。\n"
+        "4. 以資深香港餐飲營運經理兼財務顧問的口吻，簡潔務實輸出繁體中文簡報，重點關注核心成本率、鮮貨報損、人手編更、OpenRice/Google 口碑及熟客回頭率。"
     )
 
 

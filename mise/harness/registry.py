@@ -249,6 +249,74 @@ def build_default_registry() -> ToolRegistry:
             },
             handler=_wrap_full(scheduling.assign_shift_coverage),
         ),
+        ToolSpec(
+            name="schedule_staff_shift",
+            domain="scheduling",
+            description=(
+                "Create a new staff shift on the weekly roster (assigning a specific staff member by ID or name, "
+                "or creating an open shift if omitted) and notify assigned staff via WhatsApp. "
+                "Subject to advisory-mode and overtime (1.5x OT) approval guardrails."
+            ),
+            risk_level="high_impact",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "shift_date": {"type": "string", "description": "Shift date in ISO format YYYY-MM-DD."},
+                    "daypart": {
+                        "type": "string",
+                        "enum": ["午市", "晚市", "全日"],
+                        "default": "晚市",
+                        "description": "Service daypart: 午市, 晚市, or 全日 (default 晚市).",
+                    },
+                    "role": {"type": "string", "description": "Staff role e.g. 樓面侍應, 炒鍋師傅, 大廚 / 總廚, 水吧 / 調酒師."},
+                    "start_time": {"type": "string", "default": "16:30", "description": "Shift start time HH:MM (default 16:30)."},
+                    "end_time": {"type": "string", "default": "23:00", "description": "Shift end time HH:MM (default 23:00)."},
+                    "staff_member_id": {"type": "string", "description": "Optional staff member ID from get_shift_schedule."},
+                    "staff_name": {"type": "string", "description": "Optional staff member name (exact or fuzzy match)."},
+                    "notes": {"type": "string", "description": "Optional scheduling note."},
+                },
+                "required": ["shift_date", "role"],
+            },
+            handler=_wrap_full(scheduling.schedule_shift_via_agent),
+        ),
+        ToolSpec(
+            name="reassign_staff_shift",
+            domain="scheduling",
+            description=(
+                "Reassign or swap an existing shift to another staff member (by ID or name), or unassign it to open_gap, "
+                "updating weekly hours for both staff and notifying the newly assigned staff via WhatsApp. "
+                "Subject to advisory-mode and overtime (1.5x OT) approval guardrails."
+            ),
+            risk_level="high_impact",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "shift_id": {"type": "string", "description": "Existing shift ID from get_shift_schedule."},
+                    "staff_member_id": {"type": "string", "description": "Optional target staff member ID."},
+                    "staff_name": {"type": "string", "description": "Optional target staff member name (exact or fuzzy match)."},
+                    "notes": {"type": "string", "description": "Optional updated note for the shift."},
+                },
+                "required": ["shift_id"],
+            },
+            handler=_wrap_full(scheduling.reassign_shift_via_agent),
+        ),
+        ToolSpec(
+            name="remove_staff_shift",
+            domain="scheduling",
+            description=(
+                "Cancel and remove an existing shift from the weekly roster and return scheduled weekly hours "
+                "to the previously assigned staff member. Subject to advisory-mode approval guardrail."
+            ),
+            risk_level="high_impact",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "shift_id": {"type": "string", "description": "Existing shift ID from get_shift_schedule to remove."},
+                },
+                "required": ["shift_id"],
+            },
+            handler=_wrap_with_actor(scheduling.remove_shift_via_agent),
+        ),
         # --- Domain 4: Guests, Reviews, Reservations & Outreach ---
         ToolSpec(
             name="get_guest_reviews",

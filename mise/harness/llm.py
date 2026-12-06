@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -303,6 +304,198 @@ class GeminiAdapter:
         )
 
 
+_SHIFT_TIME_RANGE_RE = re.compile(
+    r"(\d{1,2}:\d{2})\s*(?:-|–|—|~|至|到|to)\s*(\d{1,2}:\d{2})", re.IGNORECASE
+)
+_ISO_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_MD_DATE_RE = re.compile(r"(?<!\d)(\d{1,2})\s*(?:月|/)\s*(\d{1,2})(?:日|號|号)?(?!\d)")
+
+_WEEKDAY_PATTERNS: list[tuple[str, tuple[str, ...]]] = [
+    ("週一", ("週一", "周一", "星期一", "禮拜一", "礼拜一")),
+    ("週二", ("週二", "周二", "星期二", "禮拜二", "礼拜二")),
+    ("週三", ("週三", "周三", "星期三", "禮拜三", "礼拜三")),
+    ("週四", ("週四", "周四", "星期四", "禮拜四", "礼拜四")),
+    ("週五", ("週五", "周五", "星期五", "禮拜五", "礼拜五")),
+    ("週六", ("週六", "周六", "星期六", "禮拜六", "礼拜六")),
+    ("週日", ("週日", "周日", "週天", "周天", "星期日", "星期天", "禮拜日", "礼拜日", "禮拜天", "礼拜天")),
+]
+_EN_WEEKDAY_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("週一", re.compile(r"\b(?:monday|mon)\b", re.IGNORECASE)),
+    ("週二", re.compile(r"\b(?:tuesday|tue|tues)\b", re.IGNORECASE)),
+    ("週三", re.compile(r"\b(?:wednesday|wed)\b", re.IGNORECASE)),
+    ("週四", re.compile(r"\b(?:thursday|thu|thur|thurs)\b", re.IGNORECASE)),
+    ("週五", re.compile(r"\b(?:friday|fri)\b", re.IGNORECASE)),
+    ("週六", re.compile(r"\b(?:saturday|sat)\b", re.IGNORECASE)),
+    ("週日", re.compile(r"\b(?:sunday|sun)\b", re.IGNORECASE)),
+]
+
+
+def _normalize_hhmm(raw: str) -> str:
+    h_str, m_str = raw.split(":", 1)
+    return f"{int(h_str):02d}:{m_str}"
+
+
+def _parse_shift_date(prompt: str, week_days: list[dict[str, Any]]) -> tuple[str | None, bool]:
+    """從廣東話／繁體／簡體／英文指令中解析目標排班日期。"""
+    if not week_days:
+        return None, False
+
+    m_iso = _ISO_DATE_RE.search(prompt)
+    if m_iso:
+        return m_iso.group(1), True
+
+    m_md = _MD_DATE_RE.search(prompt)
+    if m_md:
+        label = f"{int(m_md.group(1))}/{int(m_md.group(2))}"
+        for d in week_days:
+            if d.get("label") == label:
+                return d["date"], True
+
+    prompt_l = prompt.lower()
+    relative_checks: list[tuple[int, tuple[str, ...]]] = [
+        (3, ("大後日", "大後天", "大后日", "大后天")),
+        (2, ("後日", "後天", "后日", "后天", "day after tomorrow")),
+        (1, ("明日", "聽日", "明天", "聽晚", "聽朝", "明晚", "明早", "tomorrow")),
+        (0, ("今日", "今天", "今晚", "今朝", "今晝", "today", "tonight")),
+    ]
+    for offset, keywords in relative_checks:
+        if any(k in prompt_l for k in keywords):
+            idx = min(offset, len(week_days) - 1)
+            return week_days[idx]["date"], True
+
+    for zh_wd, kws in _WEEKDAY_PATTERNS:
+        if any(k in prompt for k in kws):
+            for d in week_days:
+                if d.get("weekday") == zh_wd:
+                    return d["date"], True
+
+    for zh_wd, pattern in _EN_WEEKDAY_PATTERNS:
+        if pattern.search(prompt):
+            for d in week_days:
+                if d.get("weekday") == zh_wd:
+                    return d["date"], True
+
+    return None, False
+
+
+def _parse_daypart_and_times(prompt: str) -> tuple[str, str | None, str, str, bool]:
+    """解析時段（午市／晚市／全日）及起止時間。"""
+    prompt_l = prompt.lower()
+    explicit_daypart: str | None = None
+    if any(k in prompt_l for k in ("午市", "午餐", "中午", "午更", "lunch", "midday")):
+        explicit_daypart = "午市"
+        start_t, end_t = "11:00", "15:00"
+    elif any(k in prompt_l for k in ("全日", "全天", "full day", "full-day", "full")):
+        explicit_daypart = "全日"
+        start_t, end_t = "11:00", "22:00"
+    elif any(k in prompt_l for k in ("晚市", "晚餐", "晚更", "今晚", "聽晚", "明晚", "夜晚", "dinner", "tonight", "evening")):
+        explicit_daypart = "晚市"
+        start_t, end_t = "16:30", "23:00"
+    else:
+        start_t, end_t = "16:30", "23:00"
+
+    explicit_time = False
+    m_time = _SHIFT_TIME_RANGE_RE.search(prompt)
+    if m_time:
+        start_t = _normalize_hhmm(m_time.group(1))
+        end_t = _normalize_hhmm(m_time.group(2))
+        explicit_time = True
+        if explicit_daypart is None:
+            sh = int(start_t.split(":")[0])
+            eh = int(end_t.split(":")[0])
+            if sh < 14 and eh <= 16:
+                inferred_daypart = "午市"
+            elif sh < 14 and eh >= 19:
+                inferred_daypart = "全日"
+            else:
+                inferred_daypart = "晚市"
+            return inferred_daypart, None, start_t, end_t, True
+
+    return explicit_daypart or "晚市", explicit_daypart, start_t, end_t, explicit_time
+
+
+def _parse_shift_role(prompt: str) -> str | None:
+    """解析崗位名稱。"""
+    prompt_l = prompt.lower()
+    if any(k in prompt_l for k in ("大廚", "總廚", "主廚", "大厨", "总厨", "主厨", "head chef", "sous chef", "chef")):
+        return "大廚 / 總廚"
+    if any(k in prompt_l for k in ("炒鍋", "師傅", "廚師", "炒锅", "师傅", "厨师", "廚房", "厨房", "line cook", "wok", "cook")):
+        return "炒鍋師傅"
+    if any(k in prompt_l for k in ("樓面", "侍應", "服務員", "楼面", "侍应", "服务员", "server", "waiter", "waitress", "floor")):
+        return "樓面侍應"
+    if any(k in prompt_l for k in ("水吧", "調酒", "调酒", "吧台", "吧檯", "bartender")) or re.search(
+        r"\bbar\b", prompt_l
+    ):
+        return "水吧 / 調酒師"
+    return None
+
+
+def _match_staff_in_prompt(prompt: str, staff_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """依出現位置排序匹配提示詞中的餐廳員工。"""
+    found: list[tuple[int, dict[str, Any]]] = []
+    for member in staff_list:
+        name = str(member.get("name") or "")
+        if not name:
+            continue
+        idx = prompt.find(name)
+        if idx >= 0:
+            found.append((idx, member))
+    found.sort(key=lambda item: item[0])
+    return [m for _, m in found]
+
+
+def _find_matching_shift(
+    shifts: list[dict[str, Any]],
+    target_date: str | None,
+    explicit_daypart: str | None,
+    explicit_role: str | None,
+    staff_hint: dict[str, Any] | None = None,
+    soft_role_hint: str | None = None,
+    prefer_open: bool = False,
+) -> dict[str, Any] | None:
+    """從 7 日更表中找出最吻合日期、時段、崗位及員工的現有班次。"""
+    candidates = shifts
+    if target_date:
+        same_day = [s for s in shifts if s.get("shift_date") == target_date]
+        if not same_day:
+            return None
+        candidates = same_day
+
+    best_shift: dict[str, Any] | None = None
+    best_score = -1
+    for sh in candidates:
+        score = 0
+        if target_date and sh.get("shift_date") == target_date:
+            score += 8
+        if explicit_daypart:
+            if sh.get("daypart") == explicit_daypart:
+                score += 10
+            else:
+                score -= 4
+        if explicit_role:
+            if sh.get("role") == explicit_role:
+                score += 10
+            else:
+                score -= 4
+        elif soft_role_hint and sh.get("role") == soft_role_hint:
+            score += 5
+        if staff_hint is not None:
+            if sh.get("staff_member_id") == staff_hint.get("id"):
+                score += 14
+            else:
+                score -= 6
+        if prefer_open and sh.get("status") in ("open_gap", "callout"):
+            score += 4
+
+        if score > best_score:
+            best_score = score
+            best_shift = sh
+
+    if best_shift is None or best_score <= 0:
+        return None
+    return best_shift
+
+
 class DemoSimulationAdapter:
     """零密鑰香港繁體多步推理引擎：完整執行實時資料庫查詢、風控護欄與審批隊列。"""
 
@@ -330,6 +523,18 @@ class DemoSimulationAdapter:
         in_tok = max(360, len(system_prompt) // 3 + sum(len(str(m)) // 4 for m in messages))
 
         # --- Phase 1: 繁體／簡體／英文意圖識別 ---
+        has_time_range = bool(_SHIFT_TIME_RANGE_RE.search(user_prompt))
+        has_role_word = _parse_shift_role(user_prompt) is not None
+        has_daypart_or_shift_word = any(
+            k in prompt_l
+            for k in (
+                "午市", "晚市", "全日", "午餐", "晚餐", "午更", "晚更", "更期", "班次", "一更",
+                "聽日", "聽晚", "明日", "明天", "今日", "今天", "今晚", "後日", "後天",
+                "週一", "週二", "週三", "週四", "週五", "週六", "週日", "星期", "禮拜",
+                "lunch", "dinner", "shift", "today", "tomorrow",
+            )
+        )
+
         want_inventory = any(
             k in prompt_l
             for k in (
@@ -351,12 +556,21 @@ class DemoSimulationAdapter:
                 "菜品", "菜单", "调价", "menu", "reprice", "price", "plowhorse", "star", "engineering", "dish",
             )
         )
-        want_shifts = any(
-            k in prompt_l
-            for k in (
-                "更表", "排班", "編更", "補位", "頂班", "請假", "欠人", "缺崗", "人工", "加班", "補鐘", "員工", "開市", "簡報",
-                "顶班", "请假", "shift", "schedule", "labor", "staff", "callout", "cover", "overtime", "ot", "morning", "prep", "brief",
+        want_shifts = (
+            any(
+                k in prompt_l
+                for k in (
+                    "更表", "排班", "編更", "编更", "補位", "頂班", "請假", "欠人", "缺崗", "人工", "加班", "補鐘", "員工", "開市", "簡報",
+                    "安排", "加一更", "加更", "新增班次", "加排", "排一更", "調更", "调更", "調班", "调班", "換人", "换人",
+                    "改由", "頂上", "顶上", "頂替", "顶替", "轉俾", "轉畀", "當值", "当值", "返工", "返一更",
+                    "取消班次", "取消更", "刪除班次", "刪除更", "删除班次", "刪走", "班次", "更期",
+                    "顶班", "请假", "shift", "schedule", "roster", "labor", "staff", "callout", "cover", "overtime", "ot",
+                    "add shift", "new shift", "reassign", "swap", "cancel shift", "remove shift", "delete shift",
+                    "morning", "prep", "brief",
+                )
             )
+            or has_time_range
+            or (has_role_word and has_daypart_or_shift_word)
         )
         want_reviews = any(
             k in prompt_l
@@ -412,16 +626,25 @@ class DemoSimulationAdapter:
             )
 
         # --- Phase 2: 根據實時資料庫結果提出受護欄監管的可執行動作 ---
-        action_intent = any(
-            k in prompt_l
-            for k in (
-                "採購", "叫貨", "補貨", "落單", "起草", "補位", "安排", "回覆", "調價", "加價", "whatsapp",
-                "推廣", "優惠", "回頭", "開市", "簡報", "巡檢", "優化", "處理", "建議",
-                "采购", "顶班", "回复", "调价", "活动",
-                "order", "po", "restock", "draft", "create", "cover", "assign", "reply",
-                "respond", "reprice", "price", "campaign", "outreach", "brief", "prep",
-                "sweep", "optimize", "reputation", "engineering", "win back",
+        action_intent = (
+            any(
+                k in prompt_l
+                for k in (
+                    "採購", "叫貨", "補貨", "落單", "起草", "補位", "安排", "回覆", "調價", "加價", "whatsapp",
+                    "推廣", "優惠", "回頭", "開市", "簡報", "巡檢", "優化", "處理", "建議",
+                    "加一更", "加更", "新增", "加排", "排一更", "排班", "編更", "编更",
+                    "調更", "调更", "調班", "调班", "換人", "换人", "換更", "换更", "換成", "换成",
+                    "改由", "頂上", "顶上", "頂替", "顶替", "轉俾", "轉畀", "當值", "当值", "返工", "返一更",
+                    "取消", "刪除", "删除", "刪走", "删走", "俾", "畀",
+                    "采购", "顶班", "回复", "调价", "活动",
+                    "order", "po", "restock", "draft", "create", "cover", "assign", "reply",
+                    "respond", "reprice", "price", "campaign", "outreach", "brief", "prep",
+                    "sweep", "optimize", "reputation", "engineering", "win back",
+                    "schedule", "add shift", "new shift", "reassign", "swap", "replace",
+                    "cancel", "remove", "delete",
+                )
             )
+            or has_time_range
         )
         phase2_calls: list[ToolCallRequest] = []
 
@@ -454,29 +677,185 @@ class DemoSimulationAdapter:
                             )
                         )
 
-            # 2) 為首個請假／缺人更期安排最低加班成本員工補位
-            if (
-                "get_shift_schedule" in tool_results
-                and "assign_shift_coverage" not in called_names
-                and any(k in prompt_l for k in ("更表", "排班", "編更", "補位", "頂班", "請假", "欠人", "開市", "備貨", "簡報", "顶班", "shift", "schedule", "cover", "callout", "morning", "prep", "brief"))
-            ):
+            # 2) 對話式智能排班（取消班次 / 調更換人 / 新增班次）及既有缺口補位邏輯
+            scheduling_write_tools = {
+                "assign_shift_coverage",
+                "schedule_staff_shift",
+                "reassign_staff_shift",
+                "remove_staff_shift",
+            }
+            if "get_shift_schedule" in tool_results and not (called_names & scheduling_write_tools):
                 sched_data = tool_results["get_shift_schedule"][-1]
-                gaps = sched_data.get("open_gaps") or []
-                for gap in gaps[:1]:
-                    cands = gap.get("eligible_candidates") or []
-                    if cands:
-                        best = cands[0]
+                week_days = sched_data.get("week_days") or []
+                staff_list = sched_data.get("staff") or []
+                shifts_list = sched_data.get("shifts") or []
+
+                target_date, explicit_date = _parse_shift_date(user_prompt, week_days)
+                daypart, explicit_daypart, start_t, end_t, explicit_time = _parse_daypart_and_times(user_prompt)
+                explicit_role = _parse_shift_role(user_prompt)
+                matched_staff = _match_staff_in_prompt(user_prompt, staff_list)
+
+                source_staff: dict[str, Any] | None = None
+                target_staff: dict[str, Any] | None = None
+                if len(matched_staff) >= 2:
+                    source_staff = matched_staff[0]
+                    target_staff = matched_staff[-1]
+                elif len(matched_staff) == 1:
+                    target_staff = matched_staff[0]
+
+                is_generic_playbook = any(
+                    k in prompt_l for k in ("開市備貨", "簡報", "morning", "prep", "brief")
+                )
+                is_unassign_cue = any(k in prompt_l for k in ("空缺", "待補", "無人", "不指派", "unassign"))
+                is_cancel_intent = (
+                    any(k in prompt_l for k in ("取消", "刪除", "删除", "刪走", "删走", "cancel", "remove", "delete"))
+                    and not is_unassign_cue
+                    and (has_daypart_or_shift_word or has_role_word or bool(matched_staff))
+                )
+                is_reassign_kw = any(
+                    k in prompt_l
+                    for k in (
+                        "改由", "換人", "换人", "換更", "换更", "換成", "换成", "換俾", "轉俾", "轉畀",
+                        "調更", "调更", "調班", "调班", "頂上", "顶上", "頂替", "顶替", "改為", "改为",
+                        "swap", "reassign", "replace",
+                    )
+                )
+                is_named_gap_fill = (
+                    target_staff is not None
+                    and not is_generic_playbook
+                    and any(k in prompt_l for k in ("補位", "補上", "補返", "頂班", "顶班", "缺口", "請假", "请假", "cover", "callout"))
+                )
+                is_explicit_add_kw = any(
+                    k in prompt_l for k in ("加一更", "加更", "新增", "加排", "排一更", "add shift", "new shift")
+                )
+                is_add_kw = (
+                    is_explicit_add_kw
+                    or any(
+                        k in prompt_l
+                        for k in ("安排", "排班", "編更", "编更", "俾", "畀", "叫", "返工", "返一更", "schedule", "add a")
+                    )
+                    or explicit_time
+                )
+                is_gap_only_prompt = (
+                    any(k in prompt_l for k in ("補位", "請假", "请假", "欠人", "缺崗", "callout"))
+                    and not is_explicit_add_kw
+                    and target_staff is None
+                )
+
+                handled_conversational_shift = False
+
+                # (a) 取消／刪除班次
+                if is_cancel_intent and not is_generic_playbook:
+                    handled_conversational_shift = True
+                    match_sh = _find_matching_shift(
+                        shifts=shifts_list,
+                        target_date=target_date if explicit_date else None,
+                        explicit_daypart=explicit_daypart,
+                        explicit_role=explicit_role,
+                        staff_hint=matched_staff[0] if matched_staff else None,
+                    )
+                    if match_sh is not None:
                         phase2_calls.append(
                             ToolCallRequest(
                                 id=f"tc_{uuid.uuid4().hex[:8]}",
-                                name="assign_shift_coverage",
-                                arguments={
-                                    "shift_id": gap["shift_id"],
-                                    "staff_member_id": best["staff_member_id"],
-                                    "notes": f"備膳智腦按最低 OT 加班成本推薦（預計加班 {best['overtime_hours_triggered']}h）。",
-                                },
+                                name="remove_staff_shift",
+                                arguments={"shift_id": match_sh["shift_id"]},
                             )
                         )
+
+                # (b) 調更／換人／指定員工頂替現有班次或空缺
+                elif (is_reassign_kw or is_named_gap_fill) and not is_generic_playbook:
+                    handled_conversational_shift = True
+                    new_staff = None if is_unassign_cue else target_staff
+                    staff_hint = source_staff if source_staff is not None else (target_staff if is_unassign_cue else None)
+                    soft_role = (
+                        new_staff["role"]
+                        if (explicit_role is None and new_staff is not None and source_staff is None)
+                        else None
+                    )
+                    match_sh = _find_matching_shift(
+                        shifts=shifts_list,
+                        target_date=target_date if explicit_date else None,
+                        explicit_daypart=explicit_daypart,
+                        explicit_role=explicit_role,
+                        staff_hint=staff_hint,
+                        soft_role_hint=soft_role,
+                        prefer_open=(source_staff is None and not is_unassign_cue),
+                    )
+                    if match_sh is not None:
+                        reassign_args: dict[str, Any] = {
+                            "shift_id": match_sh["shift_id"],
+                            "notes": "老闆透過 AI 對話調更安排",
+                        }
+                        if new_staff is not None:
+                            reassign_args["staff_member_id"] = new_staff["id"]
+                        phase2_calls.append(
+                            ToolCallRequest(
+                                id=f"tc_{uuid.uuid4().hex[:8]}",
+                                name="reassign_staff_shift",
+                                arguments=reassign_args,
+                            )
+                        )
+
+                # (c) 新增班次（指定員工或建立待補空缺）
+                elif (
+                    is_add_kw
+                    and not is_generic_playbook
+                    and not is_gap_only_prompt
+                    and (
+                        target_staff is not None
+                        or explicit_date
+                        or explicit_time
+                        or (explicit_role is not None and explicit_daypart is not None)
+                    )
+                ):
+                    handled_conversational_shift = True
+                    chosen_date = target_date or (
+                        week_days[1]["date"] if len(week_days) > 1 else (week_days[0]["date"] if week_days else "")
+                    )
+                    chosen_role = explicit_role or (target_staff["role"] if target_staff else "樓面侍應")
+                    sched_args: dict[str, Any] = {
+                        "shift_date": chosen_date,
+                        "daypart": daypart,
+                        "role": chosen_role,
+                        "start_time": start_t,
+                        "end_time": end_t,
+                        "notes": "老闆透過 AI 對話排班新增",
+                    }
+                    if target_staff is not None and not is_unassign_cue:
+                        sched_args["staff_member_id"] = target_staff["id"]
+                    phase2_calls.append(
+                        ToolCallRequest(
+                            id=f"tc_{uuid.uuid4().hex[:8]}",
+                            name="schedule_staff_shift",
+                            arguments=sched_args,
+                        )
+                    )
+
+                # (d) 既有邏輯：為首個請假／缺人更期安排最低加班成本員工補位
+                if not handled_conversational_shift and any(
+                    k in prompt_l
+                    for k in (
+                        "更表", "排班", "編更", "補位", "頂班", "請假", "欠人", "開市", "備貨", "簡報",
+                        "顶班", "shift", "schedule", "cover", "callout", "morning", "prep", "brief",
+                    )
+                ):
+                    gaps = sched_data.get("open_gaps") or []
+                    for gap in gaps[:1]:
+                        cands = gap.get("eligible_candidates") or []
+                        if cands:
+                            best = cands[0]
+                            phase2_calls.append(
+                                ToolCallRequest(
+                                    id=f"tc_{uuid.uuid4().hex[:8]}",
+                                    name="assign_shift_coverage",
+                                    arguments={
+                                        "shift_id": gap["shift_id"],
+                                        "staff_member_id": best["staff_member_id"],
+                                        "notes": f"備膳智腦按最低 OT 加班成本推薦（預計加班 {best['overtime_hours_triggered']}h）。",
+                                    },
+                                )
+                            )
 
             # 3) 為最高優先級未回覆食評起草公開回覆
             if (
@@ -645,6 +1024,9 @@ class DemoSimulationAdapter:
         for write_tool in (
             "create_supplier_purchase_order",
             "assign_shift_coverage",
+            "schedule_staff_shift",
+            "reassign_staff_shift",
+            "remove_staff_shift",
             "publish_review_reply",
             "update_menu_item_price",
             "launch_guest_outreach_campaign",
@@ -657,6 +1039,45 @@ class DemoSimulationAdapter:
                     )
                 elif "error" in res:
                     action_lines.append(f"- **【攔截／異常】** `{write_tool}`：{res['error']}")
+                elif write_tool == "schedule_staff_shift":
+                    staff_lbl = res.get("staff_name") or "待補空缺"
+                    hrs_val = res.get("hours", 0.0)
+                    cost_val = res.get("estimated_cost", 0.0)
+                    proj_h = res.get("projected_weekly_hours", 0.0)
+                    ot_h = res.get("overtime_hours", 0.0)
+                    extra = f"，本週累計 {proj_h}h" + (f"／OT {ot_h}h" if ot_h > 0 else "") if res.get("staff_name") else ""
+                    notif = res.get("notification") or ""
+                    action_lines.append(
+                        f"- **【已新增班次】** {res.get('shift_date')} {res.get('daypart')} {res.get('role')}"
+                        f"（{res.get('start_time')}-{res.get('end_time')}，{hrs_val}h）→ **{staff_lbl}**"
+                        f"（預估人工 HK${cost_val:,.2f}{extra}）。{notif}"
+                    )
+                elif write_tool == "reassign_staff_shift":
+                    prev_lbl = res.get("previous_staff_name") or "待補缺口"
+                    new_lbl = res.get("staff_name") or "待補空缺"
+                    cost_val = res.get("estimated_cost", 0.0)
+                    proj_h = res.get("projected_weekly_hours", 0.0)
+                    ot_h = res.get("overtime_hours", 0.0)
+                    time_span = (
+                        f"（{res.get('start_time')}-{res.get('end_time')}）"
+                        if res.get("start_time") and res.get("end_time")
+                        else ""
+                    )
+                    extra = (
+                        f"（本週累計 {proj_h}h" + (f"／OT {ot_h}h" if ot_h > 0 else "") + f"，預估人工 HK${cost_val:,.2f}）"
+                        if res.get("staff_name")
+                        else ""
+                    )
+                    notif = res.get("notification") or ""
+                    action_lines.append(
+                        f"- **【已更新調更】** {res.get('shift_date')} {res.get('daypart')} {res.get('role')}{time_span}："
+                        f"{prev_lbl} → **{new_lbl}**{extra}。{notif}"
+                    )
+                elif write_tool == "remove_staff_shift":
+                    notif = res.get("notification") or (
+                        f"已取消並刪除班次：{res.get('shift_date')} {res.get('daypart', '')} {res.get('role')}。"
+                    )
+                    action_lines.append(f"- **【已取消班次】** {notif}")
                 else:
                     msg = res.get("dispatch_message") or res.get("notification") or f"已自動執行 `{write_tool}`。"
                     action_lines.append(f"- **【已自動執行】** {msg}")
