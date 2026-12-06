@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: beishan-mise-hk
+    runtime: docker
+    plan: starter
+    region: singapore
+    envVars:
+      - key: MISE_DATABASE_URL
+        value: sqlite:////data/mise.db
+      - key: MISE_LLM_PROVIDER
+        value: auto
+      - key: MISE_SHOW_DEMO_ACCOUNTS
+        value: "true"
+    disk:
+      name: beishan-data
+      mountPath: /data
+      sizeGB: 1

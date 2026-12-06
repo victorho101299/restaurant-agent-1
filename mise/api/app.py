@@ -1,0 +1,818 @@
+from __future__ import annotations
+
+import re
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, selectinload
+
+from mise.api.schemas import (
+    AgentChatRequest,
+    ApprovalDecisionRequest,
+    FleetPlaybookRequest,
+    LoginRequest,
+    PlaybookRunRequest,
+    TenantCreateRequest,
+    TenantPolicyUpdateRequest,
+)
+from mise.auth import (
+    SESSION_COOKIE_NAME,
+    AuthPrincipal,
+    authenticate_user,
+    create_session,
+    resolve_session_token,
+    revoke_session_token,
+)
+from mise.config import Settings, get_settings
+from mise.connectors.interfaces import get_default_connectors
+from mise.db import Database, get_database
+from mise.domain import analytics, guests, inventory, scheduling
+from mise.harness.playbooks import PLAYBOOKS, InProcessPlaybookRunner
+from mise.harness.policy import approve_and_execute, reject_approval
+from mise.harness.registry import build_default_registry
+from mise.harness.runtime import AgentRuntime
+from mise.models import (
+    AgentRun,
+    ApprovalRequest,
+    AuditLog,
+    OutreachCampaign,
+    PurchaseOrder,
+    RestaurantTenant,
+    UserAccount,
+    WasteLog,
+)
+from mise.seed import ensure_owner_account, provision_tenant_sample_data, seed_cohort_if_empty
+
+import uuid
+
+STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+def _slugify(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if slug:
+        return slug[:48]
+    return f"store-{uuid.uuid4().hex[:6]}"
+
+
+def _extract_raw_token(request: Request) -> str | None:
+    auth_header = request.headers.get("Authorization") or ""
+    if auth_header.lower().startswith("bearer "):
+        token = auth_header[7:].strip()
+        if token:
+            return token
+    return request.cookies.get(SESSION_COOKIE_NAME)
+
+
+def _serialize_tenant(t: RestaurantTenant) -> dict[str, Any]:
+    return {
+        "id": t.id,
+        "slug": t.slug,
+        "name": t.name,
+        "owner_name": t.owner_name,
+        "owner_email": t.owner_email,
+        "concept": t.concept,
+        "city": t.city,
+        "timezone": t.timezone,
+        "seats": t.seats,
+        "pos_provider": t.pos_provider,
+        "target_food_cost_pct": t.target_food_cost_pct,
+        "target_labor_cost_pct": t.target_labor_cost_pct,
+        "target_prime_cost_pct": t.target_prime_cost_pct,
+        "autonomy_mode": t.autonomy_mode,
+        "auto_approve_po_limit": t.auto_approve_po_limit,
+        "require_approval_for_guest_comms": t.require_approval_for_guest_comms,
+        "require_approval_for_overtime": t.require_approval_for_overtime,
+        "llm_provider": t.llm_provider,
+        "monthly_llm_budget_usd": t.monthly_llm_budget_usd,
+        "monthly_llm_spend_usd": round(t.monthly_llm_spend_usd, 4),
+        "monthly_plan_mrr_usd": t.monthly_plan_mrr_usd,
+        "status": t.status,
+        "login_url": f"/r/{t.slug}/login",
+        "created_at": t.created_at.isoformat() if t.created_at else None,
+    }
+
+
+def _serialize_run(run: AgentRun) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "tenant_id": run.tenant_id,
+        "trigger_type": run.trigger_type,
+        "playbook_name": run.playbook_name,
+        "user_prompt": run.user_prompt,
+        "final_response": run.final_response,
+        "provider_used": run.provider_used,
+        "model_used": run.model_used,
+        "status": run.status,
+        "steps_count": run.steps_count,
+        "approvals_created": run.approvals_created,
+        "input_tokens": run.input_tokens,
+        "output_tokens": run.output_tokens,
+        "estimated_cost_usd": run.estimated_cost_usd,
+        "latency_ms": run.latency_ms,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "steps": [
+            {
+                "id": st.id,
+                "step_index": st.step_index,
+                "step_type": st.step_type,
+                "tool_name": st.tool_name,
+                "tool_domain": st.tool_domain,
+                "policy_decision": st.policy_decision,
+                "arguments": st.arguments_json,
+                "result": st.result_json,
+                "duration_ms": st.duration_ms,
+            }
+            for st in (run.steps or [])
+        ],
+    }
+
+
+def _serialize_approval(a: ApprovalRequest) -> dict[str, Any]:
+    return {
+        "id": a.id,
+        "tenant_id": a.tenant_id,
+        "run_id": a.run_id,
+        "tool_name": a.tool_name,
+        "domain": a.domain,
+        "risk_level": a.risk_level,
+        "title": a.title,
+        "summary": a.summary,
+        "policy_reason": a.policy_reason,
+        "estimated_dollar_impact": a.estimated_dollar_impact,
+        "arguments": a.arguments_json,
+        "status": a.status,
+        "decision_by": a.decision_by,
+        "decision_note": a.decision_note,
+        "execution_result": a.execution_result_json,
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+        "decided_at": a.decided_at.isoformat() if a.decided_at else None,
+    }
+
+
+def _get_tenant_or_404(db: Session, slug: str) -> RestaurantTenant:
+    tenant = db.scalar(select(RestaurantTenant).where(RestaurantTenant.slug == slug))
+    if tenant is None:
+        raise HTTPException(status_code=404, detail=f"Restaurant tenant '{slug}' not found.")
+    return tenant
+
+
+def create_app(database: Database | None = None, settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+    db_holder = {"db": database}
+    registry = build_default_registry()
+    connectors = get_default_connectors()
+    runtime = AgentRuntime(settings=cfg, registry=registry, connectors=connectors)
+    playbook_runner = InProcessPlaybookRunner(runtime)
+
+    def _db() -> Database:
+        if db_holder["db"] is None:
+            db_holder["db"] = get_database(cfg)
+        return db_holder["db"]
+
+    def _get_optional_principal(request: Request) -> AuthPrincipal | None:
+        token = _extract_raw_token(request)
+        if not token:
+            return None
+        with _db().session() as session:
+            return resolve_session_token(session, token)
+
+    def require_user(request: Request) -> AuthPrincipal:
+        principal = _get_optional_principal(request)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="請先登入後再瀏覽。")
+        return principal
+
+    def require_founder(principal: AuthPrincipal = Depends(require_user)) -> AuthPrincipal:
+        if principal.role != "founder":
+            raise HTTPException(
+                status_code=403,
+                detail="僅限創辦人控制台存取，餐廳老闆只可查閱本人餐廳的營運看板。",
+            )
+        return principal
+
+    def assert_tenant_access(principal: AuthPrincipal, slug: str) -> None:
+        if principal.role == "founder":
+            return
+        if principal.role == "owner" and principal.tenant_slug == slug:
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="無權查閱其他餐廳資料，老闆只可操作本人所屬餐廳。",
+        )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        db_instance = _db()
+        with db_instance.session() as session:
+            seed_cohort_if_empty(session, cfg)
+        yield
+
+    app = FastAPI(
+        title="備膳智腦（Mise）— 香港餐飲智能營運中樞",
+        version="0.4.0",
+        description="專為一人公司服務 10-25 間香港中小型獨立餐廳設計的多租戶智能體框架，支援分店獨立登入與創辦人控制台隔離。",
+        lifespan=lifespan,
+    )
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    def _serve_spa():
+        index_file = STATIC_DIR / "index.html"
+        if not index_file.exists():
+            return {"message": "Mise API is running. Visit /docs for OpenAPI."}
+        return FileResponse(index_file)
+
+    # Separated portal entry routes
+    @app.get("/", include_in_schema=False)
+    @app.get("/login", include_in_schema=False)
+    @app.get("/founder", include_in_schema=False)
+    @app.get("/founder/login", include_in_schema=False)
+    @app.get("/r/{slug}", include_in_schema=False)
+    @app.get("/r/{slug}/login", include_in_schema=False)
+    def serve_portal(slug: str | None = None):
+        return _serve_spa()
+
+    # -----------------------------------------------------------------------
+    # Authentication & Portal Metadata Endpoints
+    # -----------------------------------------------------------------------
+
+    @app.get("/api/health")
+    def health():
+        with _db().session() as session:
+            tenant_count = session.scalar(select(func.count()).select_from(RestaurantTenant)) or 0
+        backend = "postgresql" if cfg.mise_database_url.startswith("postgresql") else "sqlite"
+        return {
+            "status": "ok",
+            "version": "0.2.0",
+            "database_backend": backend,
+            "resolved_llm_provider": cfg.resolve_provider(),
+            "tenant_count": tenant_count,
+            "prototype_target_cohort": "10-25 restaurants",
+        }
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request):
+        principal = _get_optional_principal(request)
+        if principal is None:
+            return {"authenticated": False, "user": None}
+        return {"authenticated": True, "user": principal.to_dict()}
+
+    @app.get("/api/auth/portal/{slug}")
+    def get_restaurant_login_portal(slug: str):
+        """Public branding metadata for a restaurant's dedicated /r/{slug}/login page."""
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            return {
+                "slug": tenant.slug,
+                "name": tenant.name,
+                "concept": tenant.concept,
+                "city": tenant.city,
+                "login_url": f"/r/{tenant.slug}/login",
+            }
+
+    @app.get("/api/auth/demo-directory")
+    def get_demo_directory():
+        """Prototype helper listing Founder and per-restaurant login links when enabled."""
+        if not cfg.mise_show_demo_accounts:
+            raise HTTPException(status_code=404, detail="Demo directory disabled.")
+        with _db().session() as session:
+            tenants = list(
+                session.scalars(select(RestaurantTenant).order_by(RestaurantTenant.created_at.asc())).all()
+            )
+            return {
+                "founder": {
+                    "login_url": "/founder/login",
+                    "email": cfg.mise_founder_email,
+                    "password": cfg.mise_founder_password,
+                },
+                "default_owner_password": cfg.mise_default_owner_password,
+                "restaurants": [
+                    {
+                        "slug": t.slug,
+                        "name": t.name,
+                        "concept": t.concept,
+                        "city": t.city,
+                        "owner_name": t.owner_name,
+                        "owner_email": t.owner_email,
+                        "login_url": f"/r/{t.slug}/login",
+                    }
+                    for t in tenants
+                ],
+            }
+
+    @app.post("/api/auth/login")
+    def auth_login(payload: LoginRequest, response: Response):
+        with _db().session() as session:
+            user, result = authenticate_user(
+                db=session,
+                email=payload.email,
+                password=payload.password,
+                expected_role=payload.expected_role,
+                expected_tenant_slug=payload.expected_tenant_slug,
+            )
+            if user is None:
+                msg = str(result)
+                status_code = 403 if any(k in msg for k in ("僅限", "屬於", "跨店", "仅限", "属于")) else 401
+                raise HTTPException(status_code=status_code, detail=msg)
+
+            principal = result
+            assert isinstance(principal, AuthPrincipal)
+            raw_token = create_session(session, user, ttl_hours=cfg.mise_session_ttl_hours)
+
+        response.set_cookie(
+            key=SESSION_COOKIE_NAME,
+            value=raw_token,
+            httponly=True,
+            samesite="lax",
+            max_age=cfg.mise_session_ttl_hours * 3600,
+            path="/",
+        )
+        redirect_to = "/founder" if principal.role == "founder" else f"/r/{principal.tenant_slug}"
+        return {
+            "authenticated": True,
+            "user": principal.to_dict(),
+            "access_token": raw_token,
+            "redirect_to": redirect_to,
+        }
+
+    @app.post("/api/auth/logout")
+    def auth_logout(request: Request, response: Response):
+        raw_token = _extract_raw_token(request)
+        if raw_token:
+            with _db().session() as session:
+                revoke_session_token(session, raw_token)
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+        return {"authenticated": False, "logged_out": True}
+
+    @app.get("/api/playbooks")
+    def list_playbooks(_principal: AuthPrincipal = Depends(require_user)):
+        return {
+            "playbooks": [
+                {
+                    "id": pb.id,
+                    "name": pb.name,
+                    "schedule_cron": pb.schedule_cron,
+                    "domain": pb.domain,
+                    "description": pb.description,
+                }
+                for pb in PLAYBOOKS.values()
+            ]
+        }
+
+    @app.get("/api/tools")
+    def list_tools(_principal: AuthPrincipal = Depends(require_user)):
+        return {
+            "tools": [
+                {
+                    "name": t.name,
+                    "domain": t.domain,
+                    "risk_level": t.risk_level,
+                    "description": t.description,
+                    "parameters": t.parameters,
+                }
+                for t in registry.all()
+            ]
+        }
+
+    # -----------------------------------------------------------------------
+    # Founder Control Plane (Strictly Founder-Only)
+    # -----------------------------------------------------------------------
+
+    @app.get("/api/founder/overview")
+    def founder_overview(_founder: AuthPrincipal = Depends(require_founder)):
+        with _db().session() as session:
+            tenants = list(
+                session.scalars(select(RestaurantTenant).order_by(RestaurantTenant.created_at.asc())).all()
+            )
+            pending_counts = dict(
+                session.execute(
+                    select(ApprovalRequest.tenant_id, func.count(ApprovalRequest.id))
+                    .where(ApprovalRequest.status == "pending")
+                    .group_by(ApprovalRequest.tenant_id)
+                ).all()
+            )
+            run_counts = dict(
+                session.execute(
+                    select(AgentRun.tenant_id, func.count(AgentRun.id)).group_by(AgentRun.tenant_id)
+                ).all()
+            )
+
+            rows: list[dict[str, Any]] = []
+            total_mrr = 0.0
+            total_llm_spend = 0.0
+            total_pending = 0
+            total_runs = 0
+            prime_costs: list[float] = []
+
+            for t in tenants:
+                pnl = analytics.analyze_daily_sales_and_pnl(session, t, days=7)
+                inv = inventory.get_inventory_status(session, t, low_stock_only=True)
+                sched = scheduling.get_shift_schedule(session, t, days=7)
+
+                summary = pnl.get("summary") or {}
+                prime_pct = float(summary.get("prime_cost_pct", 0.0))
+                if prime_pct > 0:
+                    prime_costs.append(prime_pct)
+                over_target = prime_pct > t.target_prime_cost_pct
+                pend = int(pending_counts.get(t.id, 0))
+                runs = int(run_counts.get(t.id, 0))
+
+                total_mrr += t.monthly_plan_mrr_usd
+                total_llm_spend += t.monthly_llm_spend_usd
+                total_pending += pend
+                total_runs += runs
+
+                health_status = "attention" if (over_target or sched["open_gaps_count"] > 1) else "healthy"
+                if prime_pct > t.target_prime_cost_pct + 3.0:
+                    health_status = "critical"
+
+                rows.append(
+                    {
+                        **_serialize_tenant(t),
+                        "health_status": health_status,
+                        "weekly_sales_usd": summary.get("gross_sales", 0.0),
+                        "prime_cost_pct": prime_pct,
+                        "food_cost_pct": summary.get("food_cost_pct", 0.0),
+                        "labor_cost_pct": summary.get("labor_cost_pct", 0.0),
+                        "below_par_skus": inv["below_reorder_count"],
+                        "open_shift_gaps": sched["open_gaps_count"],
+                        "pending_approvals": pend,
+                        "total_agent_runs": runs,
+                    }
+                )
+
+            avg_prime = round(sum(prime_costs) / len(prime_costs), 1) if prime_costs else 0.0
+            gross_margin_pct = (
+                round(((total_mrr - total_llm_spend) / total_mrr) * 100.0, 1) if total_mrr > 0 else 100.0
+            )
+
+            return {
+                "fleet_summary": {
+                    "active_customers": len(tenants),
+                    "target_cohort_cap": 25,
+                    "monthly_recurring_revenue_usd": round(total_mrr, 2),
+                    "monthly_llm_cogs_usd": round(total_llm_spend, 2),
+                    "estimated_ai_gross_margin_pct": gross_margin_pct,
+                    "total_pending_approvals": total_pending,
+                    "total_agent_runs": total_runs,
+                    "fleet_avg_prime_cost_pct": avg_prime,
+                    "resolved_llm_provider": cfg.resolve_provider(),
+                    "database_backend": "postgresql" if cfg.mise_database_url.startswith("postgresql") else "sqlite",
+                },
+                "tenants": rows,
+            }
+
+    @app.post("/api/founder/tenants", status_code=201)
+    def create_tenant(payload: TenantCreateRequest, _founder: AuthPrincipal = Depends(require_founder)):
+        with _db().session() as session:
+            normalized_email = payload.owner_email.strip().lower()
+            existing_user = session.scalar(select(UserAccount).where(UserAccount.email == normalized_email))
+            if existing_user is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"An account with email '{normalized_email}' already exists.",
+                )
+
+            base_slug = _slugify(payload.name)
+            slug = base_slug
+            suffix = 2
+            while session.scalar(select(RestaurantTenant).where(RestaurantTenant.slug == slug)):
+                slug = f"{base_slug}-{suffix}"
+                suffix += 1
+
+            existing_count = session.scalar(select(func.count()).select_from(RestaurantTenant)) or 0
+            tenant = RestaurantTenant(
+                slug=slug,
+                name=payload.name,
+                owner_name=payload.owner_name,
+                owner_email=normalized_email,
+                concept=payload.concept,
+                city=payload.city,
+                seats=payload.seats,
+                pos_provider=payload.pos_provider,
+                target_food_cost_pct=payload.target_food_cost_pct,
+                target_labor_cost_pct=payload.target_labor_cost_pct,
+                target_prime_cost_pct=payload.target_prime_cost_pct,
+                autonomy_mode=payload.autonomy_mode,
+                auto_approve_po_limit=payload.auto_approve_po_limit,
+                monthly_plan_mrr_usd=payload.monthly_plan_mrr_usd,
+            )
+            session.add(tenant)
+            session.flush()
+
+            initial_password = payload.owner_password or cfg.mise_default_owner_password
+            ensure_owner_account(session, tenant, initial_password)
+
+            if payload.seed_demo_data:
+                provision_tenant_sample_data(
+                    db=session,
+                    tenant=tenant,
+                    seed_index=existing_count + 1,
+                    include_pending_approvals=True,
+                )
+
+            return {
+                "tenant": _serialize_tenant(tenant),
+                "owner_login": {
+                    "login_url": f"/r/{tenant.slug}/login",
+                    "email": normalized_email,
+                    "initial_password": initial_password,
+                },
+            }
+
+    @app.post("/api/founder/fleet-playbook")
+    def run_fleet_playbook(payload: FleetPlaybookRequest, _founder: AuthPrincipal = Depends(require_founder)):
+        if payload.playbook_id not in PLAYBOOKS:
+            raise HTTPException(status_code=400, detail=f"Unknown playbook '{payload.playbook_id}'.")
+        results: list[dict[str, Any]] = []
+        with _db().session() as session:
+            stmt = select(RestaurantTenant).where(RestaurantTenant.status == "active")
+            if payload.tenant_slugs:
+                stmt = stmt.where(RestaurantTenant.slug.in_(payload.tenant_slugs))
+            tenants = list(session.scalars(stmt.order_by(RestaurantTenant.created_at.asc())).all())
+            for t in tenants:
+                run = playbook_runner.execute(session, t, payload.playbook_id)
+                results.append(
+                    {
+                        "tenant_slug": t.slug,
+                        "tenant_name": t.name,
+                        "run_id": run.id,
+                        "status": run.status,
+                        "steps_count": run.steps_count,
+                        "approvals_created": run.approvals_created,
+                        "estimated_cost_usd": run.estimated_cost_usd,
+                    }
+                )
+        return {
+            "playbook_id": payload.playbook_id,
+            "tenants_processed": len(results),
+            "results": results,
+        }
+
+    # -----------------------------------------------------------------------
+    # Per-Tenant Restaurant Workspace (Strictly Scoped to Own Owner or Founder)
+    # -----------------------------------------------------------------------
+
+    @app.get("/api/tenants/{slug}/workspace")
+    def get_tenant_workspace(slug: str, principal: AuthPrincipal = Depends(require_user)):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            inv_status = inventory.get_inventory_status(session, tenant)
+            pnl_data = analytics.analyze_daily_sales_and_pnl(session, tenant, days=14)
+            menu_data = analytics.analyze_menu_engineering(session, tenant)
+            sched_data = scheduling.get_shift_schedule(session, tenant, days=7)
+            review_data = guests.get_guest_reviews(session, tenant)
+            res_data = guests.get_reservations_overview(session, tenant)
+
+            pos = list(
+                session.scalars(
+                    select(PurchaseOrder)
+                    .where(PurchaseOrder.tenant_id == tenant.id)
+                    .order_by(PurchaseOrder.created_at.desc())
+                    .limit(10)
+                ).all()
+            )
+            wastes = list(
+                session.scalars(
+                    select(WasteLog)
+                    .where(WasteLog.tenant_id == tenant.id)
+                    .order_by(WasteLog.logged_at.desc())
+                    .limit(10)
+                ).all()
+            )
+            campaigns = list(
+                session.scalars(
+                    select(OutreachCampaign)
+                    .where(OutreachCampaign.tenant_id == tenant.id)
+                    .order_by(OutreachCampaign.created_at.desc())
+                    .limit(10)
+                ).all()
+            )
+            approvals = list(
+                session.scalars(
+                    select(ApprovalRequest)
+                    .where(ApprovalRequest.tenant_id == tenant.id)
+                    .order_by(ApprovalRequest.created_at.desc())
+                    .limit(30)
+                ).all()
+            )
+            runs = list(
+                session.scalars(
+                    select(AgentRun)
+                    .options(selectinload(AgentRun.steps))
+                    .where(AgentRun.tenant_id == tenant.id)
+                    .order_by(AgentRun.created_at.desc())
+                    .limit(12)
+                ).all()
+            )
+            audits = list(
+                session.scalars(
+                    select(AuditLog)
+                    .where(AuditLog.tenant_id == tenant.id)
+                    .order_by(AuditLog.created_at.desc())
+                    .limit(25)
+                ).all()
+            )
+
+            return {
+                "tenant": _serialize_tenant(tenant),
+                "inventory": inv_status,
+                "purchase_orders": [
+                    {
+                        "id": po.id,
+                        "supplier_name": po.supplier_name,
+                        "status": po.status,
+                        "total_cost": po.total_cost,
+                        "expected_delivery_date": po.expected_delivery_date.isoformat()
+                        if po.expected_delivery_date
+                        else None,
+                        "external_reference": po.external_reference,
+                        "created_by": po.created_by,
+                        "items": po.items_json,
+                        "created_at": po.created_at.isoformat() if po.created_at else None,
+                    }
+                    for po in pos
+                ],
+                "waste_logs": [
+                    {
+                        "id": w.id,
+                        "item_name": w.item_name,
+                        "quantity": w.quantity,
+                        "unit": w.unit,
+                        "cost_impact": w.cost_impact,
+                        "reason": w.reason,
+                        "logged_at": w.logged_at.isoformat() if w.logged_at else None,
+                    }
+                    for w in wastes
+                ],
+                "sales_pnl": pnl_data,
+                "menu_engineering": menu_data,
+                "scheduling": sched_data,
+                "reviews": review_data,
+                "reservations": res_data,
+                "campaigns": [
+                    {
+                        "id": c.id,
+                        "title": c.title,
+                        "segment": c.segment,
+                        "channel": c.channel,
+                        "estimated_recipients": c.estimated_recipients,
+                        "status": c.status,
+                        "created_at": c.created_at.isoformat() if c.created_at else None,
+                    }
+                    for c in campaigns
+                ],
+                "approvals": [_serialize_approval(a) for a in approvals],
+                "runs": [_serialize_run(r) for r in runs],
+                "audit_logs": [
+                    {
+                        "id": a.id,
+                        "actor": a.actor,
+                        "action": a.action,
+                        "domain": a.domain,
+                        "details": a.details_json,
+                        "created_at": a.created_at.isoformat() if a.created_at else None,
+                    }
+                    for a in audits
+                ],
+            }
+
+    @app.patch("/api/tenants/{slug}/policy")
+    def update_tenant_policy(
+        slug: str,
+        payload: TenantPolicyUpdateRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            updates = payload.model_dump(exclude_none=True)
+            # Only the founder can raise/modify a tenant's monthly LLM budget cap
+            if principal.role != "founder" and "monthly_llm_budget_usd" in updates:
+                updates.pop("monthly_llm_budget_usd")
+            for key, value in updates.items():
+                setattr(tenant, key, value)
+            actor_label = f"{principal.role}:{principal.full_name}"
+            session.add(
+                AuditLog(
+                    tenant_id=tenant.id,
+                    actor=actor_label,
+                    action="policy_updated",
+                    domain="policy",
+                    details_json=updates,
+                )
+            )
+            session.flush()
+            return {"tenant": _serialize_tenant(tenant)}
+
+    @app.post("/api/tenants/{slug}/agent/chat")
+    def agent_chat(
+        slug: str,
+        payload: AgentChatRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            run = runtime.run(
+                db=session,
+                tenant=tenant,
+                prompt=payload.prompt,
+                trigger_type="chat",
+                provider_override=payload.provider_override,
+            )
+            loaded = session.scalar(
+                select(AgentRun).options(selectinload(AgentRun.steps)).where(AgentRun.id == run.id)
+            )
+            return {"run": _serialize_run(loaded or run)}
+
+    @app.post("/api/tenants/{slug}/agent/playbook")
+    def run_tenant_playbook(
+        slug: str,
+        payload: PlaybookRunRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        if payload.playbook_id not in PLAYBOOKS:
+            raise HTTPException(status_code=400, detail=f"Unknown playbook '{payload.playbook_id}'.")
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            run = playbook_runner.execute(session, tenant, payload.playbook_id)
+            loaded = session.scalar(
+                select(AgentRun).options(selectinload(AgentRun.steps)).where(AgentRun.id == run.id)
+            )
+            return {"run": _serialize_run(loaded or run)}
+
+    @app.get("/api/tenants/{slug}/approvals")
+    def list_approvals(
+        slug: str,
+        status: str | None = None,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            stmt = select(ApprovalRequest).where(ApprovalRequest.tenant_id == tenant.id)
+            if status:
+                stmt = stmt.where(ApprovalRequest.status == status)
+            items = list(session.scalars(stmt.order_by(ApprovalRequest.created_at.desc())).all())
+            return {"approvals": [_serialize_approval(a) for a in items]}
+
+    @app.post("/api/tenants/{slug}/approvals/{approval_id}/approve")
+    def approve_request(
+        slug: str,
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                updated = approve_and_execute(
+                    db=session,
+                    tenant=tenant,
+                    registry=registry,
+                    connectors=connectors,
+                    approval_id=approval_id,
+                    decided_by=principal.full_name,
+                    note=payload.note,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"approval": _serialize_approval(updated)}
+
+    @app.post("/api/tenants/{slug}/approvals/{approval_id}/reject")
+    def reject_request(
+        slug: str,
+        approval_id: str,
+        payload: ApprovalDecisionRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                updated = reject_approval(
+                    db=session,
+                    tenant=tenant,
+                    approval_id=approval_id,
+                    decided_by=principal.full_name,
+                    note=payload.note,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {"approval": _serialize_approval(updated)}
+
+    return app
+
+
+app = create_app()

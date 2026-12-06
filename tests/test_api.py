@@ -1,0 +1,177 @@
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+
+def _login(
+    client: TestClient,
+    email: str,
+    password: str,
+    expected_role: str | None = None,
+    expected_tenant_slug: str | None = None,
+):
+    return client.post(
+        "/api/auth/login",
+        json={
+            "email": email,
+            "password": password,
+            "expected_role": expected_role,
+            "expected_tenant_slug": expected_tenant_slug,
+        },
+    )
+
+
+def test_unauthenticated_endpoints_require_login(client: TestClient):
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/auth/me").json()["authenticated"] is False
+    assert client.get("/api/founder/overview").status_code == 401
+    assert client.get("/api/tenants/wan-chai-bistro/workspace").status_code == 401
+    assert client.post("/api/tenants/wan-chai-bistro/agent/chat", json={"prompt": "查營業額"}).status_code == 401
+
+
+def test_owner_login_strict_isolation_and_no_founder_access(client: TestClient):
+    portal = client.get("/api/auth/portal/wan-chai-bistro")
+    assert portal.status_code == 200
+    assert portal.json()["name"] == "灣仔小館 · 現代粵菜"
+
+    # 老闆不能從創辦人入口登入
+    bad_founder = _login(client, "lin@wanchaibistro.hk", "owner-demo-pass", expected_role="founder")
+    assert bad_founder.status_code == 403
+
+    # 灣仔小館老闆不能從尖沙咀老火湯鍋專屬登入頁登入
+    bad_other_portal = _login(
+        client,
+        "lin@wanchaibistro.hk",
+        "owner-demo-pass",
+        expected_role="owner",
+        expected_tenant_slug="tst-hotpot",
+    )
+    assert bad_other_portal.status_code == 403
+
+    # 正常登入灣仔小館專屬入口
+    ok = _login(
+        client,
+        "lin@wanchaibistro.hk",
+        "owner-demo-pass",
+        expected_role="owner",
+        expected_tenant_slug="wan-chai-bistro",
+    )
+    assert ok.status_code == 200
+    assert ok.json()["user"]["role"] == "owner"
+    assert ok.json()["user"]["tenant_slug"] == "wan-chai-bistro"
+    assert ok.json()["redirect_to"] == "/r/wan-chai-bistro"
+
+    # 可查閱本人餐廳
+    own = client.get("/api/tenants/wan-chai-bistro/workspace")
+    assert own.status_code == 200
+    assert own.json()["tenant"]["slug"] == "wan-chai-bistro"
+
+    # 嚴禁跨店查閱其他餐廳
+    assert client.get("/api/tenants/tst-hotpot/workspace").status_code == 403
+    assert client.post("/api/tenants/tst-hotpot/agent/chat", json={"prompt": "睇生意額"}).status_code == 403
+    assert client.get("/api/tenants/tst-hotpot/approvals").status_code == 403
+
+    # 嚴禁存取創辦人控制台介面
+    assert client.get("/api/founder/overview").status_code == 403
+    assert client.post("/api/founder/fleet-playbook", json={"playbook_id": "morning_prep_brief"}).status_code == 403
+
+    # 老闆不可私自調高單店月度 AI 算力預算上限
+    upd = client.patch(
+        "/api/tenants/wan-chai-bistro/policy",
+        json={"autonomy_mode": "advisory", "monthly_llm_budget_usd": 3000.0},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["tenant"]["autonomy_mode"] == "advisory"
+    assert upd.json()["tenant"]["monthly_llm_budget_usd"] == 220.0
+
+    # 登出後立即失效
+    assert client.post("/api/auth/logout").status_code == 200
+    assert client.get("/api/tenants/wan-chai-bistro/workspace").status_code == 401
+
+
+def test_founder_login_onboarding_hk_store_and_new_owner_login(client: TestClient):
+    # 創辦人不能從單店老闆入口登入
+    wrong_portal = _login(
+        client,
+        "founder@beishan.hk",
+        "founder-demo-pass",
+        expected_role="owner",
+        expected_tenant_slug="wan-chai-bistro",
+    )
+    assert wrong_portal.status_code == 403
+
+    # 創辦人登入總控台
+    login_res = _login(client, "founder@beishan.hk", "founder-demo-pass", expected_role="founder")
+    assert login_res.status_code == 200
+    assert login_res.json()["user"]["role"] == "founder"
+    assert login_res.json()["redirect_to"] == "/founder"
+
+    overview = client.get("/api/founder/overview")
+    assert overview.status_code == 200
+    body = overview.json()
+    assert body["fleet_summary"]["active_customers"] == 12
+    assert body["fleet_summary"]["monthly_recurring_revenue_usd"] > 20000
+
+    # 開通第 13 間香港繁體店名餐廳並設定獨立密碼
+    created = client.post(
+        "/api/founder/tenants",
+        json={
+            "name": "中環蘭桂坊小館",
+            "owner_name": "張明德",
+            "owner_email": "cheung@lkfbistro.hk",
+            "owner_password": "lkfbistro-2026",
+            "concept": "現代粵菜小館",
+            "city": "香港·中環",
+            "pos_provider": "eats365_mock",
+            "seats": 62,
+            "autonomy_mode": "copilot",
+            "auto_approve_po_limit": 2000.0,
+            "monthly_plan_mrr_usd": 2280.0,
+            "seed_demo_data": True,
+        },
+    )
+    assert created.status_code == 201
+    slug = created.json()["tenant"]["slug"]
+    assert slug.startswith("store-")
+    assert created.json()["owner_login"]["login_url"] == f"/r/{slug}/login"
+
+    # 全線定時劇本可正常執行
+    fleet = client.post(
+        "/api/founder/fleet-playbook",
+        json={"playbook_id": "nightly_closeout_pnl", "tenant_slugs": ["wan-chai-bistro", "tst-hotpot"]},
+    )
+    assert fleet.status_code == 200
+    assert fleet.json()["tenants_processed"] == 2
+
+    # 創辦人登出，使用新開通的中環蘭桂坊小館老闆帳號登入
+    client.post("/api/auth/logout")
+    owner_login = _login(
+        client,
+        "cheung@lkfbistro.hk",
+        "lkfbistro-2026",
+        expected_role="owner",
+        expected_tenant_slug=slug,
+    )
+    assert owner_login.status_code == 200
+
+    # 新老闆執行餐牌毛利分析並批核調價
+    chat = client.post(
+        f"/api/tenants/{slug}/agent/chat",
+        json={"prompt": "請分析餐牌毛利矩陣並對銷量最高的人氣薄利菜提出調價建議。"},
+    )
+    assert chat.status_code == 200
+    assert chat.json()["run"]["approvals_created"] >= 1
+
+    approvals = client.get(f"/api/tenants/{slug}/approvals?status=pending").json()["approvals"]
+    reprice_req = next(a for a in approvals if a["tool_name"] == "update_menu_item_price")
+    approved = client.post(
+        f"/api/tenants/{slug}/approvals/{reprice_req['id']}/approve",
+        json={"note": "同意星期五晚市同步 Eats365 POS 調價"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["approval"]["status"] == "executed"
+    assert approved.json()["approval"]["decision_by"] == "張明德"
+
+    # 新老闆依然無法存取創辦人控制台或灣仔小館
+    assert client.get("/api/founder/overview").status_code == 403
+    assert client.get("/api/tenants/wan-chai-bistro/workspace").status_code == 403

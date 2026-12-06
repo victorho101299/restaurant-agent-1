@@ -1,0 +1,516 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1e3a2f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="備膳智腦" />
+  <link rel="manifest" href="/static/manifest.webmanifest" />
+  <title>備膳智腦 · 香港餐飲智能營運中樞</title>
+  <meta name="description" content="專為一人公司服務 10-25 間香港獨立餐廳設計的多租戶營運智能體平台，涵蓋供應商叫貨、核心成本覆盤、更表補位及 OpenRice/Google 口碑管理。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+TC:wght@400;500;600&family=Noto+Serif+TC:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- =================================================================== -->
+  <!-- 獨立登入入口（/login、/founder/login、/r/{slug}/login）              -->
+  <!-- =================================================================== -->
+  <div id="auth-screen" class="auth-screen hidden">
+    <div class="auth-layout">
+      <div class="auth-card">
+        <div class="auth-brand">
+          <div class="brand-mark" aria-hidden="true">備</div>
+          <div>
+            <div class="brand-name">備膳智腦</div>
+            <div id="auth-portal-kicker" class="brand-sub">香港餐飲智能營運中樞</div>
+          </div>
+        </div>
+
+        <div id="auth-portal-tabs" class="auth-tabs" role="tablist">
+          <button type="button" id="tab-owner-login" class="auth-tab active" data-auth-mode="owner">餐廳老闆登入</button>
+          <button type="button" id="tab-founder-login" class="auth-tab" data-auth-mode="founder">創辦人控制台</button>
+        </div>
+
+        <div class="auth-heading">
+          <h1 id="auth-title" class="auth-title">餐廳老闆專屬登入</h1>
+          <p id="auth-subtitle" class="muted-text">使用您餐廳的老闆帳號登入，只可查閱及管理本人餐廳的營運看板、智能體簡報與審批隊列。</p>
+        </div>
+
+        <div id="auth-restaurant-banner" class="restaurant-portal-badge hidden">
+          <div>
+            <div class="eyebrow">餐廳獨立私密入口</div>
+            <strong id="auth-restaurant-name"></strong>
+            <div id="auth-restaurant-meta" class="muted-text"></div>
+          </div>
+          <a href="/login" id="link-switch-portal" class="text-link">全部入口</a>
+        </div>
+
+        <div id="auth-error" class="auth-error hidden" role="alert"></div>
+
+        <form id="login-form" class="auth-form">
+          <div class="field">
+            <label for="login-email">登入電郵</label>
+            <input id="login-email" type="email" class="text-input" autocomplete="username" placeholder="owner@restaurant.hk" required />
+          </div>
+          <div class="field">
+            <label for="login-password">登入密碼</label>
+            <input id="login-password" type="password" class="text-input" autocomplete="current-password" placeholder="請輸入密碼" required />
+          </div>
+          <button type="submit" id="btn-login-submit" class="btn btn-primary auth-submit">進入餐廳看板</button>
+        </form>
+
+        <div class="auth-footer-links">
+          <a id="auth-alt-portal-link" href="/founder/login" class="text-link">前往創辦人控制台登入 →</a>
+        </div>
+      </div>
+
+      <!-- 原型測試帳號目錄（方便快速測試分店隔離及創辦人隔離） -->
+      <aside id="demo-directory-card" class="demo-directory-card hidden" aria-label="原型測試登入目錄">
+        <div class="block-head">
+          <div>
+            <div class="eyebrow">原型測試目錄</div>
+            <h2 class="section-title" style="font-size:18px;">獨立隔離登入入口</h2>
+          </div>
+        </div>
+        <p class="muted-text">每間香港合作餐廳均設有獨立登入頁且資料嚴格隔離；創辦人控制台使用獨立帳號管理 10–25 間商戶。</p>
+
+        <div class="demo-section">
+          <div class="eyebrow">創辦人控制台（獨立隔離）</div>
+          <div class="demo-account-row">
+            <div>
+              <strong>平台創辦人</strong>
+              <div id="demo-founder-email" class="mono muted-text" style="font-size:11.5px;"></div>
+            </div>
+            <div class="demo-row-actions">
+              <a href="/founder/login" class="text-link" data-nav-link="/founder/login">登入頁</a>
+              <button type="button" id="btn-fill-founder" class="btn btn-secondary btn-sm">一鍵填入</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-section">
+          <div class="eyebrow">12 間香港獨立餐廳老闆專屬入口</div>
+          <div id="demo-restaurants-list" class="demo-restaurants-list"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- =================================================================== -->
+  <!-- 登入後主工作台（老闆獨立工作台 OR 創辦人控制台）                      -->
+  <!-- =================================================================== -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" aria-label="主導覽">
+      <div class="brand-header">
+        <div class="brand-mark" aria-hidden="true">備</div>
+        <div>
+          <div class="brand-name">備膳智腦</div>
+          <div id="sidebar-role-subtitle" class="brand-sub">香港餐飲營運智能體</div>
+        </div>
+      </div>
+
+      <!-- 老闆專屬餐廳卡片（對其他餐廳完全不可見） -->
+      <div id="owner-identity-card" class="tenant-switcher-box hidden">
+        <div class="eyebrow">現時所屬餐廳</div>
+        <strong id="owner-restaurant-name" style="font-size:14px;"></strong>
+        <div id="owner-restaurant-meta" class="tenant-meta-line"></div>
+      </div>
+
+      <!-- 創辦人專屬巡檢切換器（對老闆徹底隱藏） -->
+      <div id="founder-switcher-box" class="tenant-switcher-box hidden">
+        <label for="tenant-select" class="eyebrow">巡檢合作餐廳</label>
+        <select id="tenant-select" class="select-input" aria-label="選擇要巡檢的餐廳"></select>
+        <div id="tenant-meta-line" class="tenant-meta-line">創辦人控制台</div>
+      </div>
+
+      <!-- 餐廳營運導覽 -->
+      <nav id="owner-nav-group" class="nav-group">
+        <div id="owner-nav-label" class="eyebrow nav-label">餐廳營運工作台</div>
+        <button id="nav-agent" class="nav-btn active" data-view="agent">
+          <span>智能體與定時劇本</span>
+        </button>
+        <button id="nav-approvals" class="nav-btn" data-view="approvals">
+          <span>老闆審批隊列</span>
+          <span id="nav-pending-badge" class="count-pill hidden">0</span>
+        </button>
+        <button id="nav-operations" class="nav-btn" data-view="operations">
+          <span>四大業務中心</span>
+        </button>
+        <button id="nav-policy" class="nav-btn" data-view="policy">
+          <span>風控護欄與審計</span>
+        </button>
+      </nav>
+
+      <!-- 創辦人控制台專屬導覽（對老闆徹底隱藏） -->
+      <nav id="founder-nav-group" class="nav-group nav-divider hidden">
+        <div class="eyebrow nav-label">創辦人總控台</div>
+        <button id="nav-founder" class="nav-btn" data-view="founder">
+          <span>合作餐廳總覽 (10–25間)</span>
+          <span id="nav-fleet-count" class="count-pill neutral">12</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="account-footer-box">
+          <div>
+            <div id="signed-in-name" class="account-name">—</div>
+            <div id="signed-in-email" class="sidebar-footnote">—</div>
+          </div>
+          <button id="btn-logout" class="btn btn-secondary btn-sm">登出</button>
+        </div>
+        <div class="runtime-pill" style="margin-top:10px;">
+          <span class="status-dot"></span>
+          <span id="runtime-status-text">正在檢測模型引擎…</span>
+        </div>
+        <div id="runtime-backend-text" class="sidebar-footnote">SQLite WAL · 獨立租戶隔離</div>
+      </div>
+    </aside>
+
+    <!-- 主內容區 -->
+    <main class="main-stage">
+      <!-- 創辦人巡檢提示條 -->
+      <div id="founder-inspect-banner" class="inspect-banner hidden">
+        <div>
+          <strong>創辦人巡檢模式</strong> — 正在查閱「<span id="inspect-tenant-name"></span>」。一般餐廳老闆不會見到此提示條或任何其他餐廳。
+        </div>
+        <button id="btn-back-to-founder" class="btn btn-secondary btn-sm">← 返回創辦人控制台</button>
+      </div>
+
+      <header class="stage-header">
+        <div>
+          <h1 id="page-title" class="page-title">載入中…</h1>
+          <p id="page-subtitle" class="page-subtitle"></p>
+        </div>
+        <div class="header-actions">
+          <button id="btn-quick-morning" class="btn btn-secondary">一鍵生成開市簡報</button>
+          <button id="btn-open-onboard" class="btn btn-primary hidden">+ 開通新餐廳</button>
+        </div>
+      </header>
+
+      <!-- 餐廳核心 KPI 指標條 -->
+      <section id="owner-kpi-strip" class="kpi-strip" aria-label="餐廳核心營運指標">
+        <div class="kpi-cell">
+          <div class="eyebrow">近7日營業額</div>
+          <div id="kpi-sales" class="kpi-value mono">—</div>
+          <div id="kpi-covers" class="kpi-meta">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="eyebrow">核心成本率 (食材+人工)</div>
+          <div id="kpi-prime" class="kpi-value mono">—</div>
+          <div id="kpi-prime-target" class="kpi-meta">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="eyebrow">低庫存補貨預警</div>
+          <div id="kpi-stock" class="kpi-value mono">—</div>
+          <div id="kpi-expiring" class="kpi-meta">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="eyebrow">待補欠人更期</div>
+          <div id="kpi-shifts" class="kpi-value mono">—</div>
+          <div id="kpi-reviews" class="kpi-meta">—</div>
+        </div>
+        <div class="kpi-cell">
+          <div class="eyebrow">待老闆批核事項</div>
+          <div id="kpi-approvals" class="kpi-value mono">—</div>
+          <div id="kpi-budget" class="kpi-meta">—</div>
+        </div>
+      </section>
+
+      <!-- 視圖 1：智能體對話與定時劇本 -->
+      <section id="view-agent" class="view-panel">
+        <div class="split-layout">
+          <div class="primary-column">
+            <div class="surface-block">
+              <div class="block-head">
+                <div>
+                  <h2 class="section-title">備膳營運智能體助手</h2>
+                  <p class="muted-text">實時讀取 POS 營業額、庫存、更表及 OpenRice / Google 食評；高風險操作自動送入老闆審批隊列。</p>
+                </div>
+                <span id="active-policy-badge" class="tag">副駕駛模式</span>
+              </div>
+
+              <div class="playbook-row" id="playbook-buttons" aria-label="餐飲營運定時劇本"></div>
+
+              <form id="agent-chat-form" class="chat-composer">
+                <textarea
+                  id="agent-prompt-input"
+                  rows="3"
+                  placeholder="示例：盤點低於補貨線的肉類海鮮及奶品並向大昌行起草採購單，或覆盤近7日核心成本偏差並優化人氣薄利菜定價…"
+                  required
+                ></textarea>
+                <div class="composer-bar">
+                  <div class="prompt-chips">
+                    <button type="button" class="chip-btn" data-prompt="覆盤近7日營業額及核心成本率，找出食材和人工利潤漏洞並檢查報損。">核心成本覆盤</button>
+                    <button type="button" class="chip-btn" data-prompt="檢查低於安全線的庫存並向最高優先級供應商起草叫貨採購單。">起草叫貨採購單</button>
+                    <button type="button" class="chip-btn" data-prompt="排查晚市請假及欠人更期，優先按零加班 OT 原則安排員工補位。">智能更表補位</button>
+                    <button type="button" class="chip-btn" data-prompt="針對近30日未回訪 VIP 熟客策劃一次星期二／三晚市 WhatsApp 優惠推廣。">WhatsApp 熟客推廣</button>
+                  </div>
+                  <button type="submit" id="btn-send-prompt" class="btn btn-primary">發送指令</button>
+                </div>
+              </form>
+            </div>
+
+            <div id="active-run-container" class="surface-block">
+              <div class="block-head">
+                <h2 class="section-title">最新營運簡報與工具調用軌跡</h2>
+                <span id="run-telemetry-meta" class="mono muted-text">待命</span>
+              </div>
+              <div id="active-run-output" class="briefing-body muted-text">
+                點擊上方任一營運劇本或輸入指令，備膳智腦將實時查閱餐廳數據、通過風控護欄校驗並展示完整推理軌跡。
+              </div>
+              <div id="active-run-trace" class="trace-list"></div>
+            </div>
+          </div>
+
+          <aside class="side-column">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2 class="section-title">近期執行記錄</h2>
+                <span id="runs-count-label" class="mono muted-text">0</span>
+              </div>
+              <div id="recent-runs-list" class="stack-list"></div>
+            </div>
+
+            <div class="surface-block">
+              <div class="block-head">
+                <h2 class="section-title">待老闆批核</h2>
+                <button id="btn-jump-approvals" class="text-link">查看全部</button>
+              </div>
+              <div id="sidebar-approvals-list" class="stack-list"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 視圖 2：人工審批隊列 (HITL) -->
+      <section id="view-approvals" class="view-panel hidden">
+        <div class="surface-block">
+          <div class="block-head">
+            <div>
+              <h2 class="section-title">老闆人工審批隊列（防誤操作護欄）</h2>
+              <p class="muted-text">超額供應商採購單、觸發 1.5 倍 OT 加班的更表補位、OpenRice / Google 中差評公開回覆、餐牌調價及 WhatsApp 批量推廣均會於此暫停待批，批核後嚴格冪等執行。</p>
+            </div>
+            <div class="filter-pills">
+              <button class="pill-filter active" data-approval-filter="pending">待批核</button>
+              <button class="pill-filter" data-approval-filter="all">全部記錄</button>
+            </div>
+          </div>
+          <div id="approvals-list" class="approval-grid"></div>
+        </div>
+      </section>
+
+      <!-- 視圖 3：四大業務中心 -->
+      <section id="view-operations" class="view-panel hidden">
+        <div class="subtab-bar" role="tablist">
+          <button class="subtab-btn active" data-ops-tab="inventory" role="tab">庫存與供應商叫貨</button>
+          <button class="subtab-btn" data-ops-tab="analytics" role="tab">營業埋數與餐牌毛利</button>
+          <button class="subtab-btn" data-ops-tab="scheduling" role="tab">更表與人工成本</button>
+          <button class="subtab-btn" data-ops-tab="guests" role="tab">OpenRice / Google 及 VIP 訂座</button>
+        </div>
+
+        <div id="ops-inventory" class="ops-pane"></div>
+        <div id="ops-analytics" class="ops-pane hidden"></div>
+        <div id="ops-scheduling" class="ops-pane hidden"></div>
+        <div id="ops-guests" class="ops-pane hidden"></div>
+      </section>
+
+      <!-- 視圖 4：餐廳風控護欄與審計日誌 -->
+      <section id="view-policy" class="view-panel hidden">
+        <div class="split-layout">
+          <div class="primary-column">
+            <div class="surface-block">
+              <div class="block-head">
+                <div>
+                  <h2 class="section-title">餐廳自主等級與營運紅線</h2>
+                  <p class="muted-text">修改儲存後，將於下一次智能體調用工具時即時生效。</p>
+                </div>
+              </div>
+              <form id="policy-form" class="form-grid">
+                <div class="field">
+                  <label for="pol-autonomy">智能體自主模式</label>
+                  <select id="pol-autonomy" class="select-input">
+                    <option value="advisory">顧問模式（所有寫入操作均須老闆批核）</option>
+                    <option value="copilot">副駕駛模式（低風險自動，超額／高敏須批核）</option>
+                    <option value="autopilot_bounded">限額託管模式（於紅線額度內享更高自主權）</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="pol-po-limit">採購單免批額度（港幣 HK$）</label>
+                  <input id="pol-po-limit" type="number" step="100" min="0" class="text-input mono" />
+                </div>
+                <div class="field">
+                  <label for="pol-food-target">目標食材成本率 (%)</label>
+                  <input id="pol-food-target" type="number" step="0.5" min="15" max="50" class="text-input mono" />
+                </div>
+                <div class="field">
+                  <label for="pol-labor-target">目標人工成本率 (%)</label>
+                  <input id="pol-labor-target" type="number" step="0.5" min="10" max="50" class="text-input mono" />
+                </div>
+                <div class="field">
+                  <label for="pol-prime-target">核心成本率紅線（食材+人工 %）</label>
+                  <input id="pol-prime-target" type="number" step="0.5" min="35" max="75" class="text-input mono" />
+                </div>
+                <div id="pol-budget-field" class="field">
+                  <label for="pol-budget">單店月度 AI 算力預算（HK$ · 僅創辦人可調）</label>
+                  <input id="pol-budget" type="number" step="20" min="10" class="text-input mono" />
+                </div>
+                <div class="field">
+                  <label for="pol-provider">大模型引擎路由</label>
+                  <select id="pol-provider" class="select-input">
+                    <option value="auto">自動路由（優先已設 API 密鑰 → 演示引擎）</option>
+                    <option value="demo">零密鑰香港繁體演示引擎</option>
+                    <option value="anthropic">Anthropic Claude（ANTHROPIC_API_KEY）</option>
+                    <option value="openai">OpenAI（OPENAI_API_KEY）</option>
+                    <option value="gemini">Google Gemini（GEMINI_API_KEY）</option>
+                    <option value="deepseek">DeepSeek（DEEPSEEK_API_KEY）</option>
+                    <option value="qwen">通義千問 Qwen（DASHSCOPE_API_KEY）</option>
+                  </select>
+                </div>
+                <div class="field checkbox-stack">
+                  <label class="checkbox-label">
+                    <input id="pol-guest-approval" type="checkbox" />
+                    OpenRice / Google 食評回覆須老闆批核
+                  </label>
+                  <label class="checkbox-label">
+                    <input id="pol-ot-approval" type="checkbox" />
+                    員工補位觸發 1.5 倍 OT 加班時須老闆批核
+                  </label>
+                </div>
+                <div class="field-full">
+                  <button type="submit" class="btn btn-primary">儲存風控護欄</button>
+                  <span id="policy-save-msg" class="save-msg"></span>
+                </div>
+              </form>
+            </div>
+          </div>
+
+          <aside class="side-column">
+            <div class="surface-block">
+              <div class="block-head">
+                <h2 class="section-title">不可篡改操作審計日誌</h2>
+              </div>
+              <div id="audit-log-list" class="stack-list"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- 視圖 5：創辦人總控台（僅創辦人登入可見） -->
+      <section id="view-founder" class="view-panel hidden">
+        <div id="founder-kpi-strip" class="kpi-strip"></div>
+
+        <div class="surface-block">
+          <div class="block-head">
+            <div>
+              <h2 class="section-title">合作餐廳總覽（一人公司 10–25 間香港種子商戶）</h2>
+              <p class="muted-text">每間合作餐廳擁有獨立老闆登入頁及嚴格資料隔離；支援一鍵跨全線執行開市備貨簡報，實時追蹤單店 AI 算力毛利。</p>
+            </div>
+            <div class="header-actions">
+              <button id="btn-fleet-morning" class="btn btn-secondary">全線餐廳一鍵開市簡報</button>
+              <button id="btn-founder-onboard" class="btn btn-primary">+ 開通新餐廳</button>
+            </div>
+          </div>
+          <div id="fleet-banner" class="notice-banner hidden"></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>餐廳與老闆專屬入口</th>
+                  <th>營運狀態</th>
+                  <th class="num">近7日營業額</th>
+                  <th class="num">核心成本率</th>
+                  <th class="num">缺貨SKU</th>
+                  <th class="num">待批核</th>
+                  <th class="num">月AI算力</th>
+                  <th class="num">月費 MRR</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="founder-tenants-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 開通新餐廳彈窗（僅創辦人可見） -->
+  <div id="onboard-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="block-head">
+        <h2 id="modal-title" class="section-title">開通新合作餐廳商戶</h2>
+        <button id="btn-close-modal" class="icon-close" aria-label="關閉視窗">&times;</button>
+      </div>
+      <form id="onboard-form" class="form-grid">
+        <div class="field">
+          <label for="ob-name">餐廳名稱</label>
+          <input id="ob-name" type="text" class="text-input" placeholder="例如：中環蘭桂坊小館" required />
+        </div>
+        <div class="field">
+          <label for="ob-concept">餐飲菜系</label>
+          <input id="ob-concept" type="text" class="text-input" value="現代粵菜小館" required />
+        </div>
+        <div class="field">
+          <label for="ob-owner">老闆姓名</label>
+          <input id="ob-owner" type="text" class="text-input" placeholder="例如：張明德" required />
+        </div>
+        <div class="field">
+          <label for="ob-email">老闆登入電郵</label>
+          <input id="ob-email" type="email" class="text-input" placeholder="cheung@lkfbistro.hk" required />
+        </div>
+        <div class="field">
+          <label for="ob-password">初始登入密碼</label>
+          <input id="ob-password" type="text" class="text-input mono" placeholder="留空預設 owner-demo-pass" />
+        </div>
+        <div class="field">
+          <label for="ob-city">香港地區</label>
+          <input id="ob-city" type="text" class="text-input" value="香港·灣仔" />
+        </div>
+        <div class="field">
+          <label for="ob-pos">收銀 POS 系統</label>
+          <select id="ob-pos" class="select-input">
+            <option value="eats365_mock">Eats365 POS</option>
+            <option value="ichef_mock">iCHEF POS</option>
+            <option value="gpos_mock">GPOS 餐飲系統</option>
+            <option value="dimpos_mock">DimPOS 餐飲系統</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ob-seats">堂食座位數</label>
+          <input id="ob-seats" type="number" min="10" max="400" class="text-input mono" value="58" />
+        </div>
+        <div class="field">
+          <label for="ob-autonomy">初始自主模式</label>
+          <select id="ob-autonomy" class="select-input">
+            <option value="advisory">顧問模式（全部須批核）</option>
+            <option value="copilot" selected>副駕駛模式（限額內自動）</option>
+            <option value="autopilot_bounded">限額託管模式</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ob-mrr">月度訂閱費（港幣 HK$）</label>
+          <input id="ob-mrr" type="number" class="text-input mono" value="1980" />
+        </div>
+        <div class="field-full">
+          <label class="checkbox-label">
+            <input id="ob-seed" type="checkbox" checked />
+            自動初始化 POS 營業額、供應商庫存、更表與 OpenRice 演示資料，方便即時驗收
+          </label>
+        </div>
+        <div class="field-full modal-actions">
+          <button type="button" id="btn-cancel-modal" class="btn btn-secondary">取消</button>
+          <button type="submit" class="btn btn-primary">建立獨立餐廳並生成老闆入口</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

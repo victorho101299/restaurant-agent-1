@@ -1,0 +1,1329 @@
+/* 備膳智腦（Mise）— 香港餐飲智能營運中樞前端控制器（分店獨立登入與創辦人隔離） */
+
+const state = {
+  user: null,
+  authMode: "owner",
+  portalSlug: null,
+  portalInfo: null,
+  demoDirectory: null,
+
+  view: "agent",
+  opsTab: "inventory",
+  approvalFilter: "pending",
+  activeSlug: null,
+  founderData: null,
+  workspace: null,
+  playbooks: [],
+  selectedRunId: null,
+};
+
+const $ = (id) => document.getElementById(id);
+
+const LABELS = {
+  autonomy: {
+    advisory: "顧問模式",
+    copilot: "副駕駛模式",
+    autopilot_bounded: "限額託管",
+  },
+  health: {
+    healthy: "健康",
+    attention: "需關注",
+    critical: "成本預警",
+  },
+  approvalStatus: {
+    pending: "待批核",
+    executed: "已執行",
+    approved: "已批准",
+    rejected: "已駁回",
+  },
+  domain: {
+    inventory: "供應商庫存",
+    analytics: "營業與毛利",
+    scheduling: "更表與人工",
+    guests: "口碑與客群",
+    policy: "風控護欄",
+    platform: "平台管理",
+    operations: "日常營運",
+  },
+  policyDecision: {
+    allow: "自動放行",
+    require_approval: "送審攔截",
+    deny: "已拒絕",
+    error: "執行異常",
+  },
+  quadrant: {
+    Star: "明星菜",
+    Plowhorse: "人氣薄利菜",
+    Puzzle: "高利潛力菜",
+    Dog: "滯銷菜式",
+  },
+  shiftStatus: {
+    scheduled: "已編更",
+    covered: "已補位",
+    callout: "員工請假",
+    open_gap: "待補欠人",
+  },
+  reviewStatus: {
+    unanswered: "未回覆",
+    pending: "審批中",
+    published: "已公開回覆",
+  },
+  poStatus: {
+    submitted: "已發送供應商",
+    delivered: "已驗收送達",
+    cancelled: "已取消",
+  },
+  resStatus: {
+    confirmed: "已確認",
+    seated: "已入座",
+    cancelled: "已取消",
+  },
+  pos: {
+    eats365_mock: "Eats365 POS",
+    ichef_mock: "iCHEF POS",
+    gpos_mock: "GPOS 餐飲系統",
+    dimpos_mock: "DimPOS 餐飲系統",
+  },
+  provider: {
+    demo: "零密鑰香港演示引擎",
+    anthropic: "Claude",
+    openai: "OpenAI",
+    gemini: "Gemini",
+    deepseek: "DeepSeek",
+    qwen: "通義千問",
+  },
+  playbookName: {
+    morning_prep_brief: "開市備貨與更表簡報",
+    nightly_closeout_pnl: "收市埋數與核心成本覆盤",
+    weekly_menu_engineering: "每週餐牌毛利矩陣優化",
+    guest_reputation_sweep: "OpenRice / Google 口碑巡檢",
+  },
+};
+
+function labelOf(group, key, fallback = null) {
+  return LABELS[group]?.[key] || fallback || key || "—";
+}
+
+function fmtMoney(v) {
+  const n = Number(v || 0);
+  return "HK$" + n.toLocaleString("zh-HK", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function fmtMoneyInt(v) {
+  const n = Number(v || 0);
+  return "HK$" + Math.round(n).toLocaleString("zh-HK");
+}
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderMarkdownLite(md) {
+  const lines = String(md || "").split("\n");
+  let html = "";
+  let inList = false;
+  const formatInline = (s) =>
+    escapeHtml(s)
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/_(.+?)_/g, "<em>$1</em>")
+      .replace(/`(.+?)`/g, "<code>$1</code>");
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) {
+      if (inList) {
+        html += "</ul>";
+        inList = false;
+      }
+      continue;
+    }
+    if (line.startsWith("### ")) {
+      if (inList) {
+        html += "</ul>";
+        inList = false;
+      }
+      html += `<h3>${formatInline(line.slice(4))}</h3>`;
+    } else if (line.startsWith("- ")) {
+      if (!inList) {
+        html += "<ul>";
+        inList = true;
+      }
+      html += `<li>${formatInline(line.slice(2))}</li>`;
+    } else {
+      if (inList) {
+        html += "</ul>";
+        inList = false;
+      }
+      html += `<p>${formatInline(line)}</p>`;
+    }
+  }
+  if (inList) html += "</ul>";
+  return html;
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = $("toast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add("hidden"), 3800);
+}
+
+async function api(path, options = {}) {
+  const resp = await fetch(path, {
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data.detail || `請求失敗（${resp.status}）`);
+    err.status = resp.status;
+    throw err;
+  }
+  return data;
+}
+
+/* --------------------------------------------------------------------------
+ * 路由解析與入口控制
+ * -------------------------------------------------------------------------- */
+
+function parseRoute() {
+  const path = window.location.pathname.replace(/\/+$/, "") || "/";
+  if (path === "/founder/login") return { screen: "auth", authMode: "founder", slug: null };
+  if (path === "/founder") return { screen: "founder", authMode: "founder", slug: null };
+  const ownerLoginMatch = path.match(/^\/r\/([^/]+)\/login$/);
+  if (ownerLoginMatch) return { screen: "auth", authMode: "owner", slug: ownerLoginMatch[1] };
+  const ownerAppMatch = path.match(/^\/r\/([^/]+)$/);
+  if (ownerAppMatch) return { screen: "owner", authMode: "owner", slug: ownerAppMatch[1] };
+  if (path === "/login") return { screen: "auth", authMode: "owner", slug: null };
+  return { screen: "root", authMode: "owner", slug: null };
+}
+
+function navigateTo(path, replace = false) {
+  if (window.location.pathname !== path) {
+    if (replace) window.history.replaceState({}, "", path);
+    else window.history.pushState({}, "", path);
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 啟動與認證流程
+ * -------------------------------------------------------------------------- */
+
+async function init() {
+  bindEvents();
+  window.addEventListener("popstate", () => bootstrapForCurrentRoute());
+  await bootstrapForCurrentRoute();
+}
+
+async function bootstrapForCurrentRoute() {
+  const route = parseRoute();
+  try {
+    const me = await api("/api/auth/me");
+    state.user = me.authenticated ? me.user : null;
+
+    if (route.screen === "auth") {
+      if (state.user) {
+        if (route.authMode === "founder" && state.user.role === "founder") {
+          navigateTo("/founder", true);
+          await enterAuthenticatedApp();
+          return;
+        }
+        if (route.authMode === "owner" && state.user.role === "owner" && (!route.slug || route.slug === state.user.tenant_slug)) {
+          navigateTo(`/r/${state.user.tenant_slug}`, true);
+          await enterAuthenticatedApp();
+          return;
+        }
+      }
+      await showAuthScreen(route.authMode, route.slug);
+      return;
+    }
+
+    if (!state.user) {
+      if (route.screen === "founder") {
+        navigateTo("/founder/login", true);
+        await showAuthScreen("founder", null);
+      } else if (route.screen === "owner" && route.slug) {
+        navigateTo(`/r/${route.slug}/login`, true);
+        await showAuthScreen("owner", route.slug);
+      } else {
+        navigateTo("/login", true);
+        await showAuthScreen("owner", null);
+      }
+      return;
+    }
+
+    if (state.user.role === "owner") {
+      const targetPath = `/r/${state.user.tenant_slug}`;
+      if (route.screen === "founder" || (route.screen === "owner" && route.slug !== state.user.tenant_slug)) {
+        showToast("已自動返回您的專屬餐廳看板——老闆只可查閱本人所屬餐廳。");
+      }
+      navigateTo(targetPath, true);
+      await enterAuthenticatedApp();
+      return;
+    }
+
+    if (route.screen === "owner" && route.slug) {
+      await enterAuthenticatedApp(route.slug);
+    } else {
+      navigateTo("/founder", true);
+      await enterAuthenticatedApp(null);
+    }
+  } catch (err) {
+    showToast(`初始化異常：${err.message}`);
+  }
+}
+
+async function showAuthScreen(mode, slug) {
+  state.authMode = mode;
+  state.portalSlug = slug;
+  state.portalInfo = null;
+
+  $("app-shell").classList.add("hidden");
+  $("auth-screen").classList.remove("hidden");
+  $("auth-error").classList.add("hidden");
+
+  if (slug) {
+    try {
+      state.portalInfo = await api(`/api/auth/portal/${encodeURIComponent(slug)}`);
+    } catch {
+      state.portalSlug = null;
+      state.portalInfo = null;
+      $("auth-error").textContent = `找不到餐廳入口「${slug}」。`;
+      $("auth-error").classList.remove("hidden");
+    }
+  }
+
+  renderAuthScreen();
+  await loadDemoDirectory();
+}
+
+function renderAuthScreen() {
+  const isFounder = state.authMode === "founder";
+  const isBrandedRestaurant = Boolean(state.portalInfo);
+
+  $("auth-portal-tabs").classList.toggle("hidden", isBrandedRestaurant);
+  $("tab-owner-login").classList.toggle("active", !isFounder);
+  $("tab-founder-login").classList.toggle("active", isFounder);
+
+  if (isBrandedRestaurant) {
+    $("auth-portal-kicker").textContent = "餐廳獨立私密登入入口";
+    $("auth-title").textContent = `${state.portalInfo.name} · 老闆登入`;
+    $("auth-subtitle").textContent = "請使用本餐廳老闆帳號登入，進入專屬營運看板、開市簡報與審批隊列。";
+    $("auth-restaurant-banner").classList.remove("hidden");
+    $("auth-restaurant-name").textContent = state.portalInfo.name;
+    $("auth-restaurant-meta").textContent = `${state.portalInfo.concept} · ${state.portalInfo.city}`;
+    $("login-email").placeholder = "請輸入您的餐廳老闆電郵";
+    $("btn-login-submit").textContent = `登入「${state.portalInfo.name}」`;
+    $("auth-alt-portal-link").href = "/founder/login";
+    $("auth-alt-portal-link").textContent = "前往創辦人控制台登入 →";
+  } else if (isFounder) {
+    $("auth-portal-kicker").textContent = "一人公司總控平台";
+    $("auth-title").textContent = "創辦人控制台登入";
+    $("auth-subtitle").textContent = "僅限平台創辦人登入，用於管理 10–25 間香港獨立餐廳客戶、算力成本及全線巡檢。";
+    $("auth-restaurant-banner").classList.add("hidden");
+    $("login-email").placeholder = "founder@beishan.hk";
+    $("btn-login-submit").textContent = "進入創辦人控制台";
+    $("auth-alt-portal-link").href = "/login";
+    $("auth-alt-portal-link").textContent = "← 返回餐廳老闆登入";
+  } else {
+    $("auth-portal-kicker").textContent = "香港餐飲智能營運中樞";
+    $("auth-title").textContent = "餐廳老闆專屬登入";
+    $("auth-subtitle").textContent = "使用餐廳老闆帳號登入，只可查閱及管理您本人餐廳的營運數據與審批隊列。";
+    $("auth-restaurant-banner").classList.add("hidden");
+    $("login-email").placeholder = "owner@restaurant.hk";
+    $("btn-login-submit").textContent = "登入我的餐廳看板";
+    $("auth-alt-portal-link").href = "/founder/login";
+    $("auth-alt-portal-link").textContent = "前往創辦人控制台登入 →";
+  }
+}
+
+async function loadDemoDirectory() {
+  if (state.demoDirectory) {
+    $("demo-directory-card").classList.remove("hidden");
+    return;
+  }
+  try {
+    state.demoDirectory = await api("/api/auth/demo-directory");
+    $("demo-directory-card").classList.remove("hidden");
+    $("demo-founder-email").textContent = `${state.demoDirectory.founder.email} · 密碼: ${state.demoDirectory.founder.password}`;
+
+    const founderPortalLink = document.querySelector('#demo-directory-card a[href="/founder/login"]');
+    if (founderPortalLink && !founderPortalLink.dataset.bound) {
+      founderPortalLink.dataset.bound = "1";
+      founderPortalLink.addEventListener("click", async (e) => {
+        e.preventDefault();
+        navigateTo("/founder/login");
+        await showAuthScreen("founder", null);
+      });
+    }
+
+    const listEl = $("demo-restaurants-list");
+    listEl.innerHTML = (state.demoDirectory.restaurants || [])
+      .map(
+        (r) => `
+        <div class="demo-account-row">
+          <div>
+            <strong>${escapeHtml(r.name)}</strong>
+            <div class="mono muted-text" style="font-size:11px;">${escapeHtml(r.owner_name)} · ${escapeHtml(r.owner_email)}</div>
+          </div>
+          <div class="demo-row-actions">
+            <a href="${escapeHtml(r.login_url)}" class="text-link" data-owner-portal="${escapeHtml(r.slug)}">登入頁</a>
+            <button type="button" class="btn btn-secondary btn-sm" data-fill-owner="${escapeHtml(r.slug)}" data-fill-email="${escapeHtml(r.owner_email)}">填入</button>
+          </div>
+        </div>`
+      )
+      .join("");
+
+    listEl.querySelectorAll("[data-fill-owner]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const slug = btn.dataset.fillOwner;
+        const email = btn.dataset.fillEmail;
+        if (state.portalSlug !== slug || state.authMode !== "owner") {
+          navigateTo(`/r/${slug}/login`);
+          await showAuthScreen("owner", slug);
+        }
+        $("login-email").value = email;
+        $("login-password").value = state.demoDirectory.default_owner_password;
+      });
+    });
+
+    listEl.querySelectorAll("[data-owner-portal]").forEach((link) => {
+      link.addEventListener("click", async (e) => {
+        e.preventDefault();
+        const slug = link.dataset.ownerPortal;
+        navigateTo(`/r/${slug}/login`);
+        await showAuthScreen("owner", slug);
+      });
+    });
+  } catch {
+    $("demo-directory-card").classList.add("hidden");
+  }
+}
+
+async function enterAuthenticatedApp(inspectSlug = null) {
+  $("auth-screen").classList.add("hidden");
+  $("app-shell").classList.remove("hidden");
+
+  const isFounder = state.user.role === "founder";
+
+  $("sidebar-role-subtitle").textContent = isFounder ? "創辦人總控台" : "餐廳專屬工作台";
+  $("signed-in-name").textContent = state.user.full_name;
+  $("signed-in-email").textContent = `${state.user.email}（${isFounder ? "創辦人" : "老闆"}）`;
+
+  $("owner-identity-card").classList.toggle("hidden", isFounder);
+  $("founder-switcher-box").classList.toggle("hidden", !isFounder);
+  $("founder-nav-group").classList.toggle("hidden", !isFounder);
+  $("btn-open-onboard").classList.toggle("hidden", !isFounder);
+  $("pol-budget").disabled = !isFounder;
+
+  const [health, pbData] = await Promise.all([api("/api/health"), api("/api/playbooks")]);
+  state.playbooks = pbData.playbooks || [];
+  renderPlaybookButtons();
+
+  $("runtime-status-text").textContent = `引擎：${labelOf("provider", health.resolved_llm_provider)}`;
+  $("runtime-backend-text").textContent = isFounder
+    ? `${health.database_backend.toUpperCase()} · ${health.tenant_count}/25 合作餐廳`
+    : `${health.database_backend.toUpperCase()} · 獨立私密資料`;
+
+  if (isFounder) {
+    await refreshFounder();
+    if (inspectSlug) {
+      state.activeSlug = inspectSlug;
+      $("tenant-select").value = inspectSlug;
+      await loadWorkspace(inspectSlug);
+      switchView("agent");
+    } else {
+      if (state.founderData?.tenants?.length) {
+        state.activeSlug = state.founderData.tenants[0].slug;
+        $("tenant-select").value = state.activeSlug;
+      }
+      switchView("founder");
+    }
+  } else {
+    state.founderData = null;
+    state.activeSlug = state.user.tenant_slug;
+    $("founder-inspect-banner").classList.add("hidden");
+    await loadWorkspace(state.activeSlug);
+    switchView("agent");
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 資料載入
+ * -------------------------------------------------------------------------- */
+
+async function refreshFounder() {
+  if (state.user?.role !== "founder") return;
+  state.founderData = await api("/api/founder/overview");
+  renderTenantSelector();
+  renderFounderView();
+}
+
+async function loadWorkspace(slug) {
+  state.activeSlug = slug;
+  state.workspace = await api(`/api/tenants/${slug}/workspace`);
+  const runs = state.workspace.runs || [];
+  state.selectedRunId = runs.length > 0 ? runs[0].id : null;
+  renderAllOwnerViews();
+}
+
+/* --------------------------------------------------------------------------
+ * 視圖切換與事件綁定
+ * -------------------------------------------------------------------------- */
+
+function switchView(viewName) {
+  if (viewName === "founder" && state.user?.role !== "founder") return;
+  state.view = viewName;
+  document.querySelectorAll(".nav-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.view === viewName);
+  });
+  document.querySelectorAll(".view-panel").forEach((p) => p.classList.add("hidden"));
+  $(`view-${viewName}`).classList.remove("hidden");
+
+  const isFounderView = viewName === "founder";
+  const isFounderInspecting = state.user?.role === "founder" && !isFounderView;
+
+  $("owner-kpi-strip").classList.toggle("hidden", isFounderView);
+  $("btn-quick-morning").classList.toggle("hidden", isFounderView);
+  $("founder-inspect-banner").classList.toggle("hidden", !isFounderInspecting);
+
+  if (isFounderInspecting && state.workspace) {
+    $("inspect-tenant-name").textContent = `${state.workspace.tenant.name}（老闆：${state.workspace.tenant.owner_name}）`;
+  }
+
+  if (isFounderView) {
+    navigateTo("/founder", true);
+    $("page-title").textContent = "創辦人控制台";
+    $("page-subtitle").textContent = "一人公司 SaaS 總控台 · 服務 10–25 間香港獨立餐廳老闆 · 支援無縫擴展至 PostgreSQL 及分佈式排程";
+    refreshFounder();
+  } else if (state.workspace) {
+    navigateTo(`/r/${state.workspace.tenant.slug}`, true);
+    renderHeader();
+  }
+}
+
+function bindEvents() {
+  $("tab-owner-login").addEventListener("click", () => {
+    navigateTo("/login");
+    showAuthScreen("owner", null);
+  });
+  $("tab-founder-login").addEventListener("click", () => {
+    navigateTo("/founder/login");
+    showAuthScreen("founder", null);
+  });
+  $("auth-alt-portal-link").addEventListener("click", async (e) => {
+    e.preventDefault();
+    const target = new URL(e.currentTarget.href).pathname;
+    navigateTo(target);
+    await bootstrapForCurrentRoute();
+  });
+  $("link-switch-portal").addEventListener("click", async (e) => {
+    e.preventDefault();
+    navigateTo("/login");
+    await showAuthScreen("owner", null);
+  });
+
+  $("btn-fill-founder").addEventListener("click", async () => {
+    if (!state.demoDirectory) return;
+    if (state.authMode !== "founder" || state.portalSlug !== null) {
+      navigateTo("/founder/login");
+      await showAuthScreen("founder", null);
+    }
+    $("login-email").value = state.demoDirectory.founder.email;
+    $("login-password").value = state.demoDirectory.founder.password;
+  });
+
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = $("btn-login-submit");
+    const errBox = $("auth-error");
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    try {
+      const payload = {
+        email: $("login-email").value.trim(),
+        password: $("login-password").value,
+        expected_role: state.authMode,
+        expected_tenant_slug: state.portalSlug || null,
+      };
+      const res = await api("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      state.user = res.user;
+      $("login-password").value = "";
+      navigateTo(res.redirect_to, true);
+      await enterAuthenticatedApp();
+      showToast(`歡迎回來，${res.user.full_name}。`);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $("btn-logout").addEventListener("click", async () => {
+    const prevRole = state.user?.role;
+    const prevSlug = state.user?.tenant_slug;
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {
+      // ignore
+    }
+    state.user = null;
+    state.workspace = null;
+    state.founderData = null;
+    state.activeSlug = null;
+    const nextPath = prevRole === "founder" ? "/founder/login" : prevSlug ? `/r/${prevSlug}/login` : "/login";
+    navigateTo(nextPath, true);
+    await bootstrapForCurrentRoute();
+    showToast("已安全登出。");
+  });
+
+  $("btn-back-to-founder").addEventListener("click", () => switchView("founder"));
+
+  document.querySelectorAll(".nav-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const target = btn.dataset.view;
+      if (target !== "founder" && state.user?.role === "founder" && !state.workspace && state.activeSlug) {
+        await loadWorkspace(state.activeSlug);
+      }
+      switchView(target);
+    });
+  });
+
+  $("tenant-select").addEventListener("change", async (e) => {
+    if (state.user?.role !== "founder") return;
+    await loadWorkspace(e.target.value);
+    switchView("agent");
+  });
+
+  $("btn-quick-morning").addEventListener("click", () => triggerPlaybook("morning_prep_brief"));
+  $("btn-jump-approvals").addEventListener("click", () => switchView("approvals"));
+
+  document.querySelectorAll(".chip-btn").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      $("agent-prompt-input").value = chip.dataset.prompt;
+      $("agent-prompt-input").focus();
+    });
+  });
+
+  $("agent-chat-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prompt = $("agent-prompt-input").value.trim();
+    if (!prompt || !state.activeSlug) return;
+    const btn = $("btn-send-prompt");
+    btn.disabled = true;
+    btn.textContent = "推理執行中…";
+    try {
+      const res = await api(`/api/tenants/${state.activeSlug}/agent/chat`, {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      });
+      $("agent-prompt-input").value = "";
+      await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+      state.selectedRunId = res.run.id;
+      renderActiveRun();
+      showToast(`執行完成（共 ${res.run.steps_count} 步，新增 ${res.run.approvals_created} 項待批核）`);
+    } catch (err) {
+      showToast(`執行失敗：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "發送指令";
+    }
+  });
+
+  document.querySelectorAll(".pill-filter").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.approvalFilter = btn.dataset.approvalFilter;
+      document.querySelectorAll(".pill-filter").forEach((b) => b.classList.toggle("active", b === btn));
+      renderApprovals();
+    });
+  });
+
+  document.querySelectorAll(".subtab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.opsTab = btn.dataset.opsTab;
+      document.querySelectorAll(".subtab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll(".ops-pane").forEach((p) => p.classList.add("hidden"));
+      $(`ops-${state.opsTab}`).classList.remove("hidden");
+    });
+  });
+
+  $("policy-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeSlug) return;
+    const payload = {
+      autonomy_mode: $("pol-autonomy").value,
+      auto_approve_po_limit: Number($("pol-po-limit").value),
+      target_food_cost_pct: Number($("pol-food-target").value),
+      target_labor_cost_pct: Number($("pol-labor-target").value),
+      target_prime_cost_pct: Number($("pol-prime-target").value),
+      llm_provider: $("pol-provider").value,
+      require_approval_for_guest_comms: $("pol-guest-approval").checked,
+      require_approval_for_overtime: $("pol-ot-approval").checked,
+    };
+    if (state.user?.role === "founder") {
+      payload.monthly_llm_budget_usd = Number($("pol-budget").value);
+    }
+    try {
+      await api(`/api/tenants/${state.activeSlug}/policy`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      $("policy-save-msg").textContent = "風控護欄已更新並即時生效。";
+      setTimeout(() => ($("policy-save-msg").textContent = ""), 3000);
+      await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+      showToast("餐廳風控護欄儲存成功。");
+    } catch (err) {
+      showToast(`儲存失敗：${err.message}`);
+    }
+  });
+
+  const openModal = () => $("onboard-modal").classList.remove("hidden");
+  const closeModal = () => $("onboard-modal").classList.add("hidden");
+  $("btn-open-onboard").addEventListener("click", openModal);
+  $("btn-founder-onboard").addEventListener("click", openModal);
+  $("btn-close-modal").addEventListener("click", closeModal);
+  $("btn-cancel-modal").addEventListener("click", closeModal);
+
+  $("onboard-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawPw = $("ob-password").value.trim();
+    const payload = {
+      name: $("ob-name").value.trim(),
+      concept: $("ob-concept").value.trim(),
+      owner_name: $("ob-owner").value.trim(),
+      owner_email: $("ob-email").value.trim(),
+      owner_password: rawPw || null,
+      city: $("ob-city").value.trim(),
+      pos_provider: $("ob-pos").value,
+      seats: Number($("ob-seats").value),
+      autonomy_mode: $("ob-autonomy").value,
+      monthly_plan_mrr_usd: Number($("ob-mrr").value),
+      seed_demo_data: $("ob-seed").checked,
+    };
+    try {
+      const res = await api("/api/founder/tenants", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      closeModal();
+      $("onboard-form").reset();
+      state.demoDirectory = null;
+      await refreshFounder();
+      const loginInfo = res.owner_login;
+      const banner = $("fleet-banner");
+      banner.innerHTML = `已開通餐廳「<strong>${escapeHtml(res.tenant.name)}</strong>」 · 老闆專屬登入頁：<code>${escapeHtml(loginInfo.login_url)}</code> · 電郵：<code>${escapeHtml(loginInfo.email)}</code> · 初始密碼：<code>${escapeHtml(loginInfo.initial_password)}</code>`;
+      banner.classList.remove("hidden");
+      showToast(`已開通「${res.tenant.name}」並建立獨立老闆帳號。`);
+    } catch (err) {
+      showToast(`開通失敗：${err.message}`);
+    }
+  });
+
+  $("btn-fleet-morning").addEventListener("click", async () => {
+    const btn = $("btn-fleet-morning");
+    btn.disabled = true;
+    btn.textContent = "正在全線巡檢…";
+    try {
+      const res = await api("/api/founder/fleet-playbook", {
+        method: "POST",
+        body: JSON.stringify({ playbook_id: "morning_prep_brief" }),
+      });
+      const totalApprovals = res.results.reduce((acc, r) => acc + (r.approvals_created || 0), 0);
+      const banner = $("fleet-banner");
+      banner.textContent = `已完成全線 ${res.tenants_processed} 間餐廳的開市備貨與更表簡報，共新生成 ${totalApprovals} 項老闆待批核事項。`;
+      banner.classList.remove("hidden");
+      await refreshFounder();
+      showToast(`全線開市簡報完成（${res.tenants_processed} 間餐廳）。`);
+    } catch (err) {
+      showToast(`執行失敗：${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "全線餐廳一鍵開市簡報";
+    }
+  });
+}
+
+async function triggerPlaybook(playbookId) {
+  if (!state.activeSlug) return;
+  showToast(`正在執行「${labelOf("playbookName", playbookId)}」…`);
+  try {
+    const res = await api(`/api/tenants/${state.activeSlug}/agent/playbook`, {
+      method: "POST",
+      body: JSON.stringify({ playbook_id: playbookId }),
+    });
+    await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+    state.selectedRunId = res.run.id;
+    switchView("agent");
+    renderActiveRun();
+    showToast(`劇本完成（${res.run.steps_count} 步，新增 ${res.run.approvals_created} 項待批核）`);
+  } catch (err) {
+    showToast(`劇本執行失敗：${err.message}`);
+  }
+}
+
+/* --------------------------------------------------------------------------
+ * 頁面渲染器
+ * -------------------------------------------------------------------------- */
+
+function renderTenantSelector() {
+  const select = $("tenant-select");
+  const tenants = state.founderData?.tenants || [];
+  const current = state.activeSlug;
+  select.innerHTML = tenants
+    .map((t) => `<option value="${escapeHtml(t.slug)}">${escapeHtml(t.name)}（${escapeHtml(t.city)}）</option>`)
+    .join("");
+  if (current) select.value = current;
+  $("nav-fleet-count").textContent = String(tenants.length);
+}
+
+function renderPlaybookButtons() {
+  const container = $("playbook-buttons");
+  container.innerHTML = state.playbooks
+    .map(
+      (pb) => `
+      <button type="button" class="playbook-btn" data-pb="${escapeHtml(pb.id)}">
+        <div class="playbook-title">
+          <span>${escapeHtml(pb.name)}</span>
+          <span class="playbook-cron">${escapeHtml(pb.schedule_cron)}</span>
+        </div>
+        <div class="playbook-desc">${escapeHtml(pb.description)}</div>
+      </button>
+    `
+    )
+    .join("");
+  container.querySelectorAll(".playbook-btn").forEach((btn) => {
+    btn.addEventListener("click", () => triggerPlaybook(btn.dataset.pb));
+  });
+}
+
+function renderHeader() {
+  const t = state.workspace.tenant;
+  const modeLabel = labelOf("autonomy", t.autonomy_mode);
+  const posLabel = labelOf("pos", t.pos_provider);
+  $("page-title").textContent = t.name;
+  $("page-subtitle").textContent = `${t.concept} · 老闆：${t.owner_name} · ${t.seats}座 · ${posLabel} · ${modeLabel}（採購免批 ≤ ${fmtMoneyInt(t.auto_approve_po_limit)}）`;
+  $("tenant-meta-line").textContent = `${t.concept} · ${modeLabel}`;
+  $("owner-restaurant-name").textContent = t.name;
+  $("owner-restaurant-meta").textContent = `${t.concept} · ${t.city}`;
+  $("active-policy-badge").textContent = `${modeLabel} · 免批 ≤ ${fmtMoneyInt(t.auto_approve_po_limit)}`;
+}
+
+function renderAllOwnerViews() {
+  if (!state.workspace) return;
+  if (state.view !== "founder") renderHeader();
+  renderOwnerKpis();
+  renderActiveRun();
+  renderRecentRuns();
+  renderApprovals();
+  renderOperationsHub();
+  renderPolicyAndAudit();
+}
+
+function renderOwnerKpis() {
+  const w = state.workspace;
+  const t = w.tenant;
+  const pnl = w.sales_pnl.summary || {};
+  const recent7 = (w.sales_pnl.daily_breakdown || []).slice(-7);
+  const sales7 = recent7.reduce((s, d) => s + d.gross_sales, 0);
+  const covers7 = recent7.reduce((s, d) => s + d.covers, 0);
+
+  const prime = Number(pnl.prime_cost_pct || 0);
+  const primeEl = $("kpi-prime");
+  primeEl.textContent = `${prime.toFixed(1)}%`;
+  primeEl.className = `kpi-value mono ${prime <= t.target_prime_cost_pct ? "ok" : prime > t.target_prime_cost_pct + 2.5 ? "danger" : "warn"}`;
+
+  $("kpi-sales").textContent = fmtMoneyInt(sales7);
+  $("kpi-covers").textContent = `接待 ${covers7} 人次 · 人均 ${fmtMoney(pnl.avg_check || 0)}`;
+  $("kpi-prime-target").textContent = `紅線 ≤ ${t.target_prime_cost_pct}%（食材 ${pnl.food_cost_pct}% + 人工 ${pnl.labor_cost_pct}%）`;
+
+  const lowCount = w.inventory.below_reorder_count;
+  $("kpi-stock").textContent = `${lowCount} 項`;
+  $("kpi-stock").className = `kpi-value mono ${lowCount > 2 ? "warn" : "ok"}`;
+  $("kpi-expiring").textContent = `${w.inventory.expiring_soon_count} 項食材 72h 臨期`;
+
+  const gaps = w.scheduling.open_gaps_count;
+  $("kpi-shifts").textContent = `${gaps} 更`;
+  $("kpi-shifts").className = `kpi-value mono ${gaps > 0 ? "danger" : "ok"}`;
+  $("kpi-reviews").textContent = `評分 ${w.reviews.average_rating}★ · ${w.reviews.unanswered_count} 則未回`;
+
+  const pendingCount = (w.approvals || []).filter((a) => a.status === "pending").length;
+  $("kpi-approvals").textContent = `${pendingCount} 項`;
+  $("kpi-approvals").className = `kpi-value mono ${pendingCount > 0 ? "warn" : "ok"}`;
+  $("kpi-budget").textContent = `本月 AI 算力 ${fmtMoney(t.monthly_llm_spend_usd)} / ${fmtMoneyInt(t.monthly_llm_budget_usd)}`;
+
+  const badge = $("nav-pending-badge");
+  badge.textContent = String(pendingCount);
+  badge.classList.toggle("hidden", pendingCount === 0);
+}
+
+function renderActiveRun() {
+  const runs = state.workspace.runs || [];
+  const run = runs.find((r) => r.id === state.selectedRunId) || runs[0];
+  if (!run) {
+    $("run-telemetry-meta").textContent = "待命";
+    $("active-run-output").innerHTML =
+      '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出簡報與工具調用軌跡。</p>';
+    $("active-run-trace").innerHTML = "";
+    return;
+  }
+
+  $("run-telemetry-meta").textContent = `${labelOf("provider", run.provider_used)} (${run.model_used}) · ${run.steps_count} 步 · ${run.latency_ms}ms · ${fmtMoney(run.estimated_cost_usd)}`;
+  $("active-run-output").innerHTML = renderMarkdownLite(run.final_response);
+
+  const traceHtml = (run.steps || [])
+    .filter((s) => s.step_type !== "response")
+    .map(
+      (s) => `
+      <details class="trace-item">
+        <summary class="trace-summary">
+          <div>
+            <span class="mono">#${s.step_index}</span>
+            <strong>${escapeHtml(s.tool_name || s.step_type)}</strong>
+            <span class="muted-text">（${escapeHtml(labelOf("domain", s.tool_domain, "引擎"))}）</span>
+          </div>
+          <div>
+            <span class="tag ${escapeHtml(s.policy_decision || "")}">${escapeHtml(labelOf("policyDecision", s.policy_decision, "完成"))}</span>
+            <span class="mono muted-text">${s.duration_ms}ms</span>
+          </div>
+        </summary>
+        <pre class="trace-payload">${escapeHtml(JSON.stringify({ 參數: s.arguments, 返回結果: s.result }, null, 2))}</pre>
+      </details>
+    `
+    )
+    .join("");
+  $("active-run-trace").innerHTML = traceHtml;
+}
+
+function renderRecentRuns() {
+  const runs = state.workspace.runs || [];
+  $("runs-count-label").textContent = String(runs.length);
+  const el = $("recent-runs-list");
+  if (!runs.length) {
+    el.innerHTML = '<p class="muted-text">本餐廳暫無執行記錄。</p>';
+    return;
+  }
+  el.innerHTML = runs
+    .slice(0, 6)
+    .map(
+      (r) => `
+      <div class="mini-item" data-run-id="${escapeHtml(r.id)}">
+        <div class="mini-title">${escapeHtml(r.playbook_name ? labelOf("playbookName", r.playbook_name) : r.user_prompt.slice(0, 32))}</div>
+        <div class="mini-meta">
+          <span>${r.steps_count} 步 · 送審 ${r.approvals_created} 項</span>
+          <span class="mono">${fmtMoney(r.estimated_cost_usd)}</span>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+  el.querySelectorAll(".mini-item").forEach((item) => {
+    item.addEventListener("click", () => {
+      state.selectedRunId = item.dataset.runId;
+      renderActiveRun();
+    });
+  });
+}
+
+function renderApprovals() {
+  const all = state.workspace.approvals || [];
+  const pending = all.filter((a) => a.status === "pending");
+
+  const sideEl = $("sidebar-approvals-list");
+  if (!pending.length) {
+    sideEl.innerHTML = '<p class="muted-text">現時並無待批核事項，餐廳運作平穩。</p>';
+  } else {
+    sideEl.innerHTML = pending
+      .slice(0, 4)
+      .map(
+        (a) => `
+        <div class="mini-item" data-jump-approval="${escapeHtml(a.id)}">
+          <div class="mini-title">${escapeHtml(a.title)}</div>
+          <div class="mini-meta">
+            <span>${escapeHtml(labelOf("domain", a.domain))}</span>
+            <span class="tag pending">待批核</span>
+          </div>
+        </div>
+      `
+      )
+      .join("");
+    sideEl.querySelectorAll(".mini-item").forEach((el) => {
+      el.addEventListener("click", () => switchView("approvals"));
+    });
+  }
+
+  const list = state.approvalFilter === "pending" ? pending : all;
+  const container = $("approvals-list");
+  if (!list.length) {
+    container.innerHTML = '<p class="muted-text">此篩選條件下暫無審批單。執行營運劇本即可查閱護欄攔截的高風險項目。</p>';
+    return;
+  }
+
+  container.innerHTML = list
+    .map(
+      (a) => `
+      <article class="approval-card">
+        <div class="approval-top">
+          <div>
+            <div class="approval-title">${escapeHtml(a.title)}</div>
+            <div class="muted-text">${escapeHtml(a.summary)}</div>
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <span class="tag">${escapeHtml(labelOf("domain", a.domain))}</span>
+            <span class="tag ${escapeHtml(a.status)}">${escapeHtml(labelOf("approvalStatus", a.status))}</span>
+          </div>
+        </div>
+        <div class="approval-reason"><strong>風控攔截原因：</strong> ${escapeHtml(a.policy_reason)}</div>
+        <div class="approval-actions">
+          <div class="mono muted-text">工具：${escapeHtml(a.tool_name)} · 涉及金額：${fmtMoney(a.estimated_dollar_impact)}</div>
+          ${
+            a.status === "pending"
+              ? `<div style="display:flex; gap:8px;">
+                   <button class="btn btn-reject btn-sm" data-reject="${escapeHtml(a.id)}">駁回</button>
+                   <button class="btn btn-approve btn-sm" data-approve="${escapeHtml(a.id)}">批准並執行</button>
+                 </div>`
+              : `<div class="muted-text">批核人：${escapeHtml(a.decision_by || "老闆")}${a.decision_note ? ` ——「${escapeHtml(a.decision_note)}」` : ""}</div>`
+          }
+        </div>
+      </article>
+    `
+    )
+    .join("");
+
+  container.querySelectorAll("[data-approve]").forEach((btn) => {
+    btn.addEventListener("click", () => decideApproval(btn.dataset.approve, "approve"));
+  });
+  container.querySelectorAll("[data-reject]").forEach((btn) => {
+    btn.addEventListener("click", () => decideApproval(btn.dataset.reject, "reject"));
+  });
+}
+
+async function decideApproval(approvalId, action) {
+  let note = "";
+  if (action === "reject") {
+    note = window.prompt("請輸入駁回原因（將記入不可篡改審計日誌）：", "暫緩執行，留待下次送貨週期再議") || "";
+  }
+  try {
+    await api(`/api/tenants/${state.activeSlug}/approvals/${approvalId}/${action}`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    });
+    await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+    showToast(action === "approve" ? "已批核並透過供應商／訊息通道執行。" : "已駁回並記入審計日誌。");
+  } catch (err) {
+    showToast(`審批操作失敗：${err.message}`);
+  }
+}
+
+function renderOperationsHub() {
+  const w = state.workspace;
+
+  const invRows = (w.inventory.items || [])
+    .map((it) => {
+      const pct = Math.min(100, Math.round((it.on_hand / Math.max(1, it.par_level)) * 100));
+      return `
+        <tr>
+          <td><span class="mono">${escapeHtml(it.sku)}</span> · <strong>${escapeHtml(it.name)}</strong></td>
+          <td>${escapeHtml(it.supplier_name)}</td>
+          <td>
+            <div class="stock-bar-wrap">
+              <div class="stock-track"><div class="stock-fill ${it.below_reorder_point ? "low" : ""}" style="width:${pct}%"></div></div>
+              <span class="mono">${it.on_hand}/${it.par_level}${escapeHtml(it.unit)}</span>
+            </div>
+          </td>
+          <td class="num">${fmtMoney(it.unit_cost)}</td>
+          <td>${it.below_reorder_point ? `<span class="tag danger">建議補 ${it.suggested_reorder_qty}${escapeHtml(it.unit)}</span>` : '<span class="tag ok">充足</span>'}</td>
+          <td class="mono">${escapeHtml(it.expires_on || "—")}</td>
+        </tr>`;
+    })
+    .join("");
+
+  const poRows = (w.purchase_orders || [])
+    .map(
+      (po) => `
+      <tr>
+        <td class="mono">${escapeHtml(po.external_reference || po.id)}</td>
+        <td><strong>${escapeHtml(po.supplier_name)}</strong></td>
+        <td class="num">${fmtMoney(po.total_cost)}</td>
+        <td class="mono">${escapeHtml(po.expected_delivery_date || "—")}</td>
+        <td><span class="tag ok">${escapeHtml(labelOf("poStatus", po.status))}</span></td>
+        <td class="muted-text">${escapeHtml(po.created_by)}</td>
+      </tr>`
+    )
+    .join("");
+
+  $("ops-inventory").innerHTML = `
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">實時庫存安全線與臨期鮮貨預警</h2>
+          <p class="muted-text">現存總貨值：${fmtMoney(w.inventory.total_inventory_value)} · 近期登記報損：${fmtMoney(w.inventory.recent_waste_cost_usd)}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">一鍵起草叫貨單</button>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>食材名稱</th><th>香港供應商</th><th>現存 / 安全線</th><th class="num">單價</th><th>狀態</th><th>保質期</th></tr></thead>
+        <tbody>${invRows}</tbody>
+      </table></div>
+    </div>
+    <div class="surface-block">
+      <h2 class="section-title">已提交供應商採購單（大昌行／果欄／海鮮批發）</h2>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>採購單編號</th><th>供應商</th><th class="num">採購金額</th><th>預計送達</th><th>狀態</th><th>發起人</th></tr></thead>
+        <tbody>${poRows || '<tr><td colspan="6" class="muted-text">暫無已提交採購單。</td></tr>'}</tbody>
+      </table></div>
+    </div>
+  `;
+
+  const menuRows = (w.menu_engineering.items || [])
+    .map(
+      (m) => `
+      <tr>
+        <td><strong>${escapeHtml(m.name)}</strong> <span class="muted-text">（${escapeHtml(m.category)}）</span></td>
+        <td class="num">${fmtMoney(m.price)}</td>
+        <td class="num">${m.food_cost_pct}%</td>
+        <td class="num">${fmtMoney(m.contribution_margin)}</td>
+        <td class="num">${m.weekly_units_sold}</td>
+        <td class="num">${fmtMoneyInt(m.weekly_profit)}</td>
+        <td><span class="tag ${escapeHtml(m.quadrant)}">${escapeHtml(labelOf("quadrant", m.quadrant))}</span></td>
+      </tr>`
+    )
+    .join("");
+
+  const dailyRows = (w.sales_pnl.daily_breakdown || [])
+    .slice(-7)
+    .reverse()
+    .map(
+      (d) => `
+      <tr>
+        <td class="mono">${escapeHtml(d.date)}</td>
+        <td class="num">${fmtMoney(d.gross_sales)}</td>
+        <td class="num">${d.covers}</td>
+        <td class="num">${fmtMoney(d.avg_check)}</td>
+        <td class="num">${d.food_cost_pct}%</td>
+        <td class="num">${d.labor_cost_pct}%</td>
+        <td class="num"><strong>${d.prime_cost_pct}%</strong></td>
+        <td class="muted-text">${escapeHtml(d.weather_note)}</td>
+      </tr>`
+    )
+    .join("");
+
+  $("ops-analytics").innerHTML = `
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">近7日 POS 營業額與核心成本率</h2>
+          <p class="muted-text">${(w.sales_pnl.flags || []).map(escapeHtml).join(" · ")}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('nightly_closeout_pnl')">執行收市埋數覆盤</button>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>營業日期</th><th class="num">營業額</th><th class="num">客人人次</th><th class="num">人均消費</th><th class="num">食材率</th><th class="num">人工率</th><th class="num">核心成本率</th><th>市況備註</th></tr></thead>
+        <tbody>${dailyRows}</tbody>
+      </table></div>
+    </div>
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">餐牌毛利工程矩陣（銷量 × 貢獻毛利）</h2>
+          <p class="muted-text">加權平均單份毛利：${fmtMoney(w.menu_engineering.benchmarks?.weighted_avg_contribution_margin || 0)} · 週度菜式總毛利：${fmtMoneyInt(w.menu_engineering.benchmarks?.total_weekly_menu_profit || 0)}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('weekly_menu_engineering')">優化人氣薄利菜</button>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>菜式名稱</th><th class="num">售價</th><th class="num">食材佔比</th><th class="num">單份毛利</th><th class="num">週銷量</th><th class="num">週貢獻毛利</th><th>矩陣分類</th></tr></thead>
+        <tbody>${menuRows}</tbody>
+      </table></div>
+    </div>
+  `;
+
+  const shiftRows = (w.scheduling.shifts || [])
+    .map(
+      (s) => `
+      <tr>
+        <td class="mono">${escapeHtml(s.shift_date)} · ${escapeHtml(s.daypart)}</td>
+        <td><strong>${escapeHtml(s.role)}</strong></td>
+        <td class="mono">${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}（${s.hours}h）</td>
+        <td>${escapeHtml(s.staff_name || "待編配")}</td>
+        <td><span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span></td>
+        <td class="num">${fmtMoney(s.estimated_cost)}</td>
+        <td class="muted-text">${escapeHtml(s.notes)}</td>
+      </tr>`
+    )
+    .join("");
+
+  $("ops-scheduling").innerHTML = `
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">近期餐廳更表與請假補位預警</h2>
+          <p class="muted-text">待補缺口：${w.scheduling.open_gaps_count} 更 · 已編更預估人工成本：${fmtMoney(w.scheduling.projected_labor_cost_usd)}</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">智能生成補位建議</button>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>日期 / 餐段</th><th>崗位</th><th>更期時段</th><th>當值員工</th><th>狀態</th><th class="num">預估人工</th><th>備註</th></tr></thead>
+        <tbody>${shiftRows}</tbody>
+      </table></div>
+    </div>
+  `;
+
+  const resRows = (w.reservations.reservations || [])
+    .map(
+      (r) => `
+      <tr>
+        <td class="mono">${escapeHtml(r.slot_time)}</td>
+        <td><strong>${escapeHtml(r.guest_name)}</strong> ${r.vip_flag ? '<span class="tag warn">VIP</span>' : ""}</td>
+        <td class="num">${r.party_size} 位</td>
+        <td class="muted-text">${escapeHtml(r.dietary_notes || "—")}</td>
+        <td><span class="tag ok">${escapeHtml(labelOf("resStatus", r.status))}</span></td>
+      </tr>`
+    )
+    .join("");
+
+  const revRows = (w.reviews.reviews || [])
+    .map(
+      (r) => `
+      <div class="approval-card">
+        <div class="approval-top">
+          <div>
+            <strong>${escapeHtml(r.author_name)}</strong> · <span class="mono">${r.rating}★</span> · ${escapeHtml(r.platform)}
+            <p class="muted-text" style="margin-top:4px;">「${escapeHtml(r.comment)}」</p>
+          </div>
+          <span class="tag ${r.reply_status === "published" ? "ok" : "warn"}">${escapeHtml(labelOf("reviewStatus", r.reply_status))}</span>
+        </div>
+        ${r.reply_text ? `<div class="muted-text"><strong>已發佈餐廳回覆：</strong>${escapeHtml(r.reply_text)}</div>` : ""}
+      </div>`
+    )
+    .join("");
+
+  $("ops-guests").innerHTML = `
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">今晚 inline 訂座及 VIP 留檯（${escapeHtml(w.reservations.date)}）</h2>
+          <p class="muted-text">已確認 ${w.reservations.confirmed_parties} 檯共 ${w.reservations.total_covers} 位 · 重點 VIP ${w.reservations.vip_count} 檯 · 兩輪翻檯預估入座率 ${w.reservations.estimated_turn_utilization_pct}%</p>
+        </div>
+      </div>
+      <div class="table-wrap"><table class="data-table">
+        <thead><tr><th>入座時間</th><th>訂座貴賓</th><th class="num">人數</th><th>忌口 / 廂房服務備註</th><th>狀態</th></tr></thead>
+        <tbody>${resRows}</tbody>
+      </table></div>
+    </div>
+    <div class="surface-block">
+      <div class="block-head">
+        <div>
+          <h2 class="section-title">OpenRice 開飯喇 / Google / Instagram 口碑管理（均分 ${w.reviews.average_rating}★）</h2>
+          <p class="muted-text">未回覆 ${w.reviews.unanswered_count} 則（當中重點中差評 ${w.reviews.negative_unanswered_count} 則）</p>
+        </div>
+        <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('guest_reputation_sweep')">起草優先食評回覆</button>
+      </div>
+      <div class="approval-grid">${revRows}</div>
+    </div>
+  `;
+}
+
+function renderPolicyAndAudit() {
+  const t = state.workspace.tenant;
+  $("pol-autonomy").value = t.autonomy_mode;
+  $("pol-po-limit").value = t.auto_approve_po_limit;
+  $("pol-food-target").value = t.target_food_cost_pct;
+  $("pol-labor-target").value = t.target_labor_cost_pct;
+  $("pol-prime-target").value = t.target_prime_cost_pct;
+  $("pol-budget").value = t.monthly_llm_budget_usd;
+  $("pol-provider").value = t.llm_provider;
+  $("pol-guest-approval").checked = Boolean(t.require_approval_for_guest_comms);
+  $("pol-ot-approval").checked = Boolean(t.require_approval_for_overtime);
+
+  const audits = state.workspace.audit_logs || [];
+  $("audit-log-list").innerHTML = audits
+    .slice(0, 12)
+    .map(
+      (a) => `
+      <div class="mini-item" style="cursor:default;">
+        <div class="mini-title">${escapeHtml(a.action)}</div>
+        <div class="mini-meta">
+          <span>${escapeHtml(a.actor)} · ${escapeHtml(labelOf("domain", a.domain))}</span>
+          <span class="mono">${escapeHtml((a.created_at || "").slice(11, 19))}Z</span>
+        </div>
+      </div>`
+    )
+    .join("");
+}
+
+function renderFounderView() {
+  const f = state.founderData;
+  if (!f) return;
+  const s = f.fleet_summary;
+
+  $("founder-kpi-strip").innerHTML = `
+    <div class="kpi-cell">
+      <div class="eyebrow">合作活躍餐廳</div>
+      <div class="kpi-value mono">${s.active_customers} / ${s.target_cohort_cap} 間</div>
+      <div class="kpi-meta">一人公司香港種子客群容量</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="eyebrow">月度訂閱收入 (MRR)</div>
+      <div class="kpi-value mono ok">${fmtMoneyInt(s.monthly_recurring_revenue_usd)}</div>
+      <div class="kpi-meta">均價 ${fmtMoneyInt(s.monthly_recurring_revenue_usd / Math.max(1, s.active_customers))}/店/月</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="eyebrow">月度 AI 算力成本</div>
+      <div class="kpi-value mono">${fmtMoney(s.monthly_llm_cogs_usd)}</div>
+      <div class="kpi-meta">SaaS 綜合毛利率 ${s.estimated_ai_gross_margin_pct}%</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="eyebrow">全線平均核心成本率</div>
+      <div class="kpi-value mono">${s.fleet_avg_prime_cost_pct}%</div>
+      <div class="kpi-meta">累計執行智能體 ${s.total_agent_runs} 次</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="eyebrow">全線待老闆批核</div>
+      <div class="kpi-value mono ${s.total_pending_approvals > 0 ? "warn" : "ok"}">${s.total_pending_approvals} 項</div>
+      <div class="kpi-meta">分佈於各獨立餐廳隊列</div>
+    </div>
+  `;
+
+  $("founder-tenants-tbody").innerHTML = (f.tenants || [])
+    .map(
+      (t) => `
+      <tr>
+        <td>
+          <strong>${escapeHtml(t.name)}</strong><br />
+          <span class="muted-text">${escapeHtml(t.owner_name)} · ${escapeHtml(t.owner_email)} · ${escapeHtml(t.city)}</span><br />
+          <span class="mono muted-text" style="font-size:11px;">專屬入口：${escapeHtml(t.login_url)}</span>
+        </td>
+        <td><span class="tag ${escapeHtml(t.health_status)}">${escapeHtml(labelOf("health", t.health_status))}</span></td>
+        <td class="num">${fmtMoneyInt(t.weekly_sales_usd)}</td>
+        <td class="num">${t.prime_cost_pct}% <span class="muted-text">/ ${t.target_prime_cost_pct}%</span></td>
+        <td class="num">${t.below_par_skus}</td>
+        <td class="num">${t.pending_approvals}</td>
+        <td class="num">${fmtMoney(t.monthly_llm_spend_usd)}</td>
+        <td class="num">${fmtMoneyInt(t.monthly_plan_mrr_usd)}</td>
+        <td><button class="btn btn-secondary btn-sm" data-open-tenant="${escapeHtml(t.slug)}">巡檢</button></td>
+      </tr>`
+    )
+    .join("");
+
+  $("founder-tenants-tbody").querySelectorAll("[data-open-tenant]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const slug = btn.dataset.openTenant;
+      $("tenant-select").value = slug;
+      await loadWorkspace(slug);
+      switchView("agent");
+    });
+  });
+}
+
+window.triggerPlaybook = triggerPlaybook;
+document.addEventListener("DOMContentLoaded", init);
