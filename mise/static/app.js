@@ -907,30 +907,40 @@ function renderActiveRun() {
 
 function renderRecentRuns() {
   const runs = state.workspace.runs || [];
-  $("runs-count-label").textContent = String(runs.length);
+  $("runs-count-label").textContent = `${runs.length} 筆`;
   const el = $("recent-runs-list");
   if (!runs.length) {
-    el.innerHTML = '<p class="muted-text">本餐廳暫無執行記錄。</p>';
+    el.innerHTML = '<div class="runs-empty">本餐廳暫無執行記錄，運行劇本或指令後將記錄於此。</div>';
     return;
   }
+  const activeId = state.selectedRunId || runs[0].id;
   el.innerHTML = runs
-    .slice(0, 6)
-    .map(
-      (r) => `
-      <div class="mini-item" data-run-id="${escapeHtml(r.id)}">
-        <div class="mini-title">${escapeHtml(r.playbook_name ? labelOf("playbookName", r.playbook_name) : r.user_prompt.slice(0, 32))}</div>
-        <div class="mini-meta">
-          <span>${r.steps_count} 步 · 送審 ${r.approvals_created} 項</span>
+    .slice(0, 8)
+    .map((r) => {
+      const isPlaybook = Boolean(r.playbook_name);
+      const title = isPlaybook ? labelOf("playbookName", r.playbook_name) : r.user_prompt;
+      const isActive = r.id === activeId;
+      const timeStr = r.created_at ? r.created_at.slice(11, 16) : "";
+      return `
+      <button type="button" class="run-item ${isActive ? "active" : ""}" data-run-id="${escapeHtml(r.id)}">
+        <div class="run-item-top">
+          <span class="run-kind ${isPlaybook ? "playbook" : "chat"}">${isPlaybook ? "劇本" : "指令"}</span>
+          <span class="run-item-title">${escapeHtml(title)}</span>
+          <span class="run-item-time mono">${escapeHtml(timeStr)}</span>
+        </div>
+        <div class="run-item-meta">
+          <span>${r.steps_count} 步${r.approvals_created > 0 ? ` · 送審 ${r.approvals_created} 項` : ""}</span>
           <span class="mono">${fmtMoney(r.estimated_cost_usd)}</span>
         </div>
-      </div>
-    `
-    )
+      </button>
+    `;
+    })
     .join("");
-  el.querySelectorAll(".mini-item").forEach((item) => {
+  el.querySelectorAll(".run-item").forEach((item) => {
     item.addEventListener("click", () => {
       state.selectedRunId = item.dataset.runId;
       renderActiveRun();
+      renderRecentRuns();
     });
   });
 }

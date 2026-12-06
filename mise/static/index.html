@@ -279,13 +279,18 @@
 
             <details id="recent-runs-panel" class="surface-block collapsible-block">
               <summary class="collapsible-head">
-                <h2 class="section-title">近期執行記錄</h2>
+                <div class="collapsible-title-group">
+                  <h2 class="section-title">近期執行記錄</h2>
+                  <span class="collapsible-hint">點擊展開查閱歷史簡報</span>
+                </div>
                 <div class="collapsible-meta">
-                  <span id="runs-count-label" class="mono muted-text">0</span>
-                  <span class="chevron" aria-hidden="true">▾</span>
+                  <span id="runs-count-label" class="runs-count-pill mono">0</span>
+                  <svg class="chevron-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
                 </div>
               </summary>
-              <div id="recent-runs-list" class="stack-list collapsible-body"></div>
+              <div id="recent-runs-list" class="runs-list collapsible-body"></div>
             </details>
           </aside>
         </div>
