@@ -48,6 +48,7 @@ body {
   font-family: var(--font-sans);
   font-size: 14px;
   line-height: 1.5;
+  overflow-x: clip;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -238,6 +239,7 @@ body {
   padding: 28px 36px 56px;
   max-width: 1380px;
   width: 100%;
+  min-width: 0;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -423,9 +425,14 @@ textarea:focus {
 }
 
 /* Surfaces & Layouts */
+.view-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .split-layout {
   display: grid;
-  grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr);
+  grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
   gap: 20px;
   align-items: start;
 }
@@ -435,6 +442,8 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .surface-block {
@@ -446,6 +455,8 @@ textarea:focus {
   display: flex;
   flex-direction: column;
   gap: 16px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .block-head {
@@ -1006,7 +1017,7 @@ body.modal-open {
 
 @media (max-width: 1080px) {
   .app-shell {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .sidebar {
     position: static;
@@ -1018,11 +1029,11 @@ body.modal-open {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .split-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .playbook-row,
   .form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1409,6 +1420,9 @@ body.modal-open {
 .collapsible-block {
   display: block;
   padding: 0;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   overflow: hidden;
 }
 
@@ -1489,12 +1503,18 @@ body.modal-open {
   padding: 12px 14px 14px;
   max-height: 360px;
   overflow-y: auto;
+  overflow-x: hidden;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .runs-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .runs-empty {
@@ -1507,6 +1527,9 @@ body.modal-open {
 .run-item {
   appearance: none;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
   text-align: left;
   font-family: var(--font-sans);
   border: 1px solid var(--border-hairline);
@@ -1535,7 +1558,9 @@ body.modal-open {
   display: flex;
   align-items: center;
   gap: 7px;
+  width: 100%;
   min-width: 0;
+  max-width: 100%;
 }
 
 .run-kind {
