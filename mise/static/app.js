@@ -500,7 +500,122 @@ async function loadDemoDirectory() {
   }
 }
 
+function resetWorkspaceUiState({ clearDom = false } = {}) {
+  // Collapse <details> panels (e.g. 近期執行記錄 & any expanded tool traces)
+  const recentPanel = $("recent-runs-panel");
+  if (recentPanel) {
+    recentPanel.open = false;
+    recentPanel.removeAttribute("open");
+  }
+  document.querySelectorAll("#app-shell details[open]").forEach((d) => {
+    d.open = false;
+    d.removeAttribute("open");
+  });
+
+  // Reset modal & banners
+  hideOnboardModalDom();
+  const onboardForm = $("onboard-form");
+  if (onboardForm) onboardForm.reset();
+  const fleetBanner = $("fleet-banner");
+  if (fleetBanner) {
+    fleetBanner.textContent = "";
+    fleetBanner.classList.add("hidden");
+  }
+  const policyMsg = $("policy-save-msg");
+  if (policyMsg) policyMsg.textContent = "";
+
+  // Reset unsent prompt & runs search inputs
+  const promptInput = $("agent-prompt-input");
+  if (promptInput) promptInput.value = "";
+  const runsSearchInput = $("all-runs-search-input");
+  if (runsSearchInput) runsSearchInput.value = "";
+  $("btn-runs-search-clear")?.classList.add("hidden");
+
+  // Reset ephemeral JS UI states
+  state.opsTab = "inventory";
+  state.approvalFilter = "pending";
+  state.selectedRunId = null;
+  state.selectedRunOverride = null;
+  state.rosterMobileDay = "";
+  state.rosterMobileMode = "day";
+  state.shiftComposer = {
+    open: false,
+    date: "",
+    role: "樓面侍應",
+    daypart: "晚市",
+    start_time: "16:30",
+    end_time: "23:00",
+    staff_member_id: "",
+    notes: "",
+  };
+  state.staffEditor = {
+    open: false,
+    mode: "create",
+    id: null,
+    name: "",
+    role: "樓面侍應",
+    hourly_rate: 75,
+    max_weekly_hours: 40,
+    phone: "",
+  };
+  state.allRuns = {
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 15,
+    filter: "all",
+    query: "",
+    requestSeq: (state.allRuns?.requestSeq || 0) + 1,
+    loading: false,
+  };
+
+  // Sync tab & filter pill active classes back to clean defaults
+  document.querySelectorAll(".subtab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.opsTab === "inventory");
+  });
+  document.querySelectorAll(".ops-pane").forEach((p) => {
+    p.classList.toggle("hidden", p.id !== "ops-inventory");
+  });
+  document.querySelectorAll("[data-approval-filter]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.approvalFilter === "pending");
+  });
+  document.querySelectorAll(".runs-filter").forEach((b) => {
+    b.classList.toggle("active", b.dataset.runsFilter === "all");
+  });
+
+  // Clear previously rendered tenant content on logout so zero stale data lingers
+  if (clearDom) {
+    [
+      "active-run-output",
+      "active-run-override",
+      "active-run-actions",
+      "active-run-trace",
+      "sidebar-approvals-list",
+      "recent-runs-list",
+      "all-runs-list",
+      "approvals-list",
+      "ops-inventory",
+      "ops-analytics",
+      "ops-scheduling",
+      "ops-guests",
+      "audit-log-list",
+      "founder-kpi-strip",
+      "founder-tenants-tbody",
+    ].forEach((id) => {
+      const el = $(id);
+      if (el) el.innerHTML = "";
+    });
+    $("active-run-override")?.classList.add("hidden");
+    $("active-run-actions")?.classList.add("hidden");
+    $("active-run-trace")?.classList.add("hidden");
+    $("all-runs-pagination")?.classList.add("hidden");
+  }
+
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
 async function enterAuthenticatedApp(inspectSlug = null) {
+  resetWorkspaceUiState();
   $("auth-screen").classList.add("hidden");
   $("app-shell").classList.remove("hidden");
 
@@ -703,6 +818,7 @@ function bindEvents() {
     state.workspace = null;
     state.founderData = null;
     state.activeSlug = null;
+    resetWorkspaceUiState({ clearDom: true });
     const nextPath = prevRole === "founder" ? "/founder/login" : prevSlug ? `/r/${prevSlug}/login` : "/login";
     navigateTo(nextPath, true);
     await bootstrapForCurrentRoute();
@@ -723,6 +839,7 @@ function bindEvents() {
 
   $("tenant-select").addEventListener("change", async (e) => {
     if (state.user?.role !== "founder") return;
+    resetWorkspaceUiState();
     await loadWorkspace(e.target.value);
     switchView("agent");
   });
@@ -832,10 +949,10 @@ function bindEvents() {
     }
   });
 
-  document.querySelectorAll(".pill-filter").forEach((btn) => {
+  document.querySelectorAll("[data-approval-filter]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.approvalFilter = btn.dataset.approvalFilter;
-      document.querySelectorAll(".pill-filter").forEach((b) => b.classList.toggle("active", b === btn));
+      document.querySelectorAll("[data-approval-filter]").forEach((b) => b.classList.toggle("active", b === btn));
       renderApprovals();
     });
   });
@@ -2816,6 +2933,7 @@ function renderFounderView() {
   $("founder-tenants-tbody").querySelectorAll("[data-open-tenant]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const slug = btn.dataset.openTenant;
+      resetWorkspaceUiState();
       $("tenant-select").value = slug;
       await loadWorkspace(slug);
       switchView("agent");
