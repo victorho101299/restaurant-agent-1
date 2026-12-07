@@ -452,14 +452,25 @@ def _find_matching_shift(
     staff_hint: dict[str, Any] | None = None,
     soft_role_hint: str | None = None,
     prefer_open: bool = False,
+    avoid_staff_id: str | None = None,
 ) -> dict[str, Any] | None:
     """從 7 日更表中找出最吻合日期、時段、崗位及員工的現有班次。"""
     candidates = shifts
     if target_date:
-        same_day = [s for s in shifts if s.get("shift_date") == target_date]
+        same_day = [s for s in candidates if s.get("shift_date") == target_date]
         if not same_day:
             return None
         candidates = same_day
+    if explicit_role:
+        same_role = [s for s in candidates if s.get("role") == explicit_role]
+        if not same_role:
+            return None
+        candidates = same_role
+    if target_date and explicit_daypart:
+        same_dp = [s for s in candidates if s.get("daypart") == explicit_daypart]
+        if not same_dp:
+            return None
+        candidates = same_dp
 
     best_shift: dict[str, Any] | None = None
     best_score = -1
@@ -486,6 +497,8 @@ def _find_matching_shift(
                 score -= 6
         if prefer_open and sh.get("status") in ("open_gap", "callout"):
             score += 4
+        if avoid_staff_id and sh.get("staff_member_id") != avoid_staff_id:
+            score += 6
 
         if score > best_score:
             best_score = score
@@ -812,6 +825,7 @@ class DemoSimulationAdapter:
                         staff_hint=staff_hint,
                         soft_role_hint=soft_role,
                         prefer_open=(source_staff is None and not is_unassign_cue),
+                        avoid_staff_id=new_staff["id"] if (new_staff is not None and not is_unassign_cue) else None,
                     )
                     if match_sh is not None:
                         reassign_args: dict[str, Any] = {
@@ -825,6 +839,27 @@ class DemoSimulationAdapter:
                                 id=f"tc_{uuid.uuid4().hex[:8]}",
                                 name="reassign_staff_shift",
                                 arguments=reassign_args,
+                            )
+                        )
+                    elif new_staff is not None and not is_unassign_cue:
+                        # 該日期／時段／崗位尚未建立班次時，自動新增並指派予指定員工
+                        chosen_date = target_date or (
+                            week_days[1]["date"] if len(week_days) > 1 else (week_days[0]["date"] if week_days else "")
+                        )
+                        chosen_role = explicit_role or new_staff["role"]
+                        phase2_calls.append(
+                            ToolCallRequest(
+                                id=f"tc_{uuid.uuid4().hex[:8]}",
+                                name="schedule_staff_shift",
+                                arguments={
+                                    "shift_date": chosen_date,
+                                    "daypart": daypart,
+                                    "role": chosen_role,
+                                    "start_time": start_t,
+                                    "end_time": end_t,
+                                    "staff_member_id": new_staff["id"],
+                                    "notes": "老闆透過 AI 對話調更自動新增班次",
+                                },
                             )
                         )
 

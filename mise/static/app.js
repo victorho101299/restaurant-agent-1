@@ -722,8 +722,15 @@ function bindEvents() {
 
   document.querySelectorAll(".chip-btn").forEach((chip) => {
     chip.addEventListener("click", () => {
-      $("agent-prompt-input").value = chip.dataset.prompt;
-      $("agent-prompt-input").focus();
+      const input = $("agent-prompt-input");
+      const form = $("agent-chat-form");
+      if (!input) return;
+      input.value = chip.dataset.prompt || "";
+      if (form && !$("btn-send-prompt")?.disabled) {
+        form.requestSubmit();
+      } else {
+        input.focus();
+      }
     });
   });
 
@@ -740,6 +747,9 @@ function bindEvents() {
         body: JSON.stringify({ prompt }),
       });
       $("agent-prompt-input").value = "";
+      if (Array.isArray(res.run?.updated_shift_dates) && res.run.updated_shift_dates.length > 0) {
+        state.rosterMobileDay = res.run.updated_shift_dates[0];
+      }
       await loadWorkspace(state.activeSlug);
       await refreshFounder();
       state.selectedRunId = res.run.id;
@@ -885,6 +895,9 @@ async function triggerPlaybook(playbookId) {
       method: "POST",
       body: JSON.stringify({ playbook_id: playbookId }),
     });
+    if (Array.isArray(res.run?.updated_shift_dates) && res.run.updated_shift_dates.length > 0) {
+      state.rosterMobileDay = res.run.updated_shift_dates[0];
+    }
     await loadWorkspace(state.activeSlug);
     await refreshFounder();
     state.selectedRunId = res.run.id;

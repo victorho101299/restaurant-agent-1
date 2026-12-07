@@ -119,6 +119,7 @@ _KNOWN_DOMAINS = frozenset({"inventory", "analytics", "scheduling", "guests"})
 def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
     domains_touched: list[str] = []
     domains_mutated: list[str] = []
+    updated_shift_dates: list[str] = []
     actions_executed_count = 0
     for st in run.steps or []:
         if st.step_type != "tool_call":
@@ -130,6 +131,10 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
             actions_executed_count += 1
             if dom in _KNOWN_DOMAINS and dom not in domains_mutated:
                 domains_mutated.append(dom)
+            if dom == "scheduling" and isinstance(st.result_json, dict):
+                s_date = st.result_json.get("shift_date")
+                if isinstance(s_date, str) and s_date and s_date not in updated_shift_dates:
+                    updated_shift_dates.append(s_date)
 
     return {
         "id": run.id,
@@ -146,6 +151,7 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
         "actions_executed_count": actions_executed_count,
         "domains_touched": domains_touched,
         "domains_mutated": domains_mutated,
+        "updated_shift_dates": updated_shift_dates,
         "input_tokens": run.input_tokens,
         "output_tokens": run.output_tokens,
         "estimated_cost_usd": run.estimated_cost_usd,

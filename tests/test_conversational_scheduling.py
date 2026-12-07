@@ -440,3 +440,51 @@ def test_chat_typed_playbook_requests_and_menu_review_approval_mutations(client:
     assert rev_after_by_id[target_review_id]["reply_status"] == "published"
     assert rev_after_by_id[target_review_id]["reply_text"] == expected_reply
 
+
+def test_reassign_creates_shift_if_missing_and_returns_updated_shift_dates(client: TestClient):
+    """Test 9: Even when tomorrow dinner 樓面侍應 does not exist yet, 將明日晚市樓面改由陳嘉儀當值 creates/assigns it cleanly without touching other roles, and returns updated_shift_dates."""
+    slug = "wan-chai-bistro"
+    _login_owner(client, "lin@wanchaibistro.hk", slug)
+
+    sched = _get_scheduling(client, slug)
+    tomorrow = sched["week_days"][1]["date"]
+
+    # Delete any existing tomorrow dinner server shift first
+    for sh in sched["shifts"]:
+        if sh["shift_date"] == tomorrow and sh["daypart"] == "晚市" and sh["role"] == "樓面侍應":
+            assert client.delete(f"/api/tenants/{slug}/shifts/{sh['shift_id']}").status_code == 200
+
+    sched_before = _get_scheduling(client, slug)
+    other_tomorrow_roles_before = [
+        (sh["shift_id"], sh["role"], sh["staff_name"])
+        for sh in sched_before["shifts"]
+        if sh["shift_date"] == tomorrow and not (sh["daypart"] == "晚市" and sh["role"] == "樓面侍應")
+    ]
+
+    chat = client.post(
+        f"/api/tenants/{slug}/agent/chat",
+        json={"prompt": "將明日晚市樓面改由陳嘉儀當值"},
+    )
+    assert chat.status_code == 200
+    run = chat.json()["run"]
+    assert "scheduling" in run["domains_mutated"]
+    assert tomorrow in run["updated_shift_dates"]
+
+    sched_after = _get_scheduling(client, slug)
+    tom_dinner_servers = [
+        sh
+        for sh in sched_after["shifts"]
+        if sh["shift_date"] == tomorrow and sh["daypart"] == "晚市" and sh["role"] == "樓面侍應"
+    ]
+    assert len(tom_dinner_servers) == 1
+    assert tom_dinner_servers[0]["staff_name"] == "陳嘉儀"
+
+    # Other shifts on tomorrow were untouched (no wrong-role reassignment!)
+    other_tomorrow_roles_after = [
+        (sh["shift_id"], sh["role"], sh["staff_name"])
+        for sh in sched_after["shifts"]
+        if sh["shift_date"] == tomorrow and not (sh["daypart"] == "晚市" and sh["role"] == "樓面侍應")
+    ]
+    assert other_tomorrow_roles_after == other_tomorrow_roles_before
+
+
