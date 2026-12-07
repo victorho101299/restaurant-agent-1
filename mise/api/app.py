@@ -100,7 +100,37 @@ def _serialize_tenant(t: RestaurantTenant) -> dict[str, Any]:
     }
 
 
+_WRITE_TOOL_NAMES = frozenset(
+    {
+        "create_supplier_purchase_order",
+        "log_inventory_waste",
+        "update_menu_item_price",
+        "assign_shift_coverage",
+        "schedule_staff_shift",
+        "reassign_staff_shift",
+        "remove_staff_shift",
+        "publish_review_reply",
+        "launch_guest_outreach_campaign",
+    }
+)
+_KNOWN_DOMAINS = frozenset({"inventory", "analytics", "scheduling", "guests"})
+
+
 def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
+    domains_touched: list[str] = []
+    domains_mutated: list[str] = []
+    actions_executed_count = 0
+    for st in run.steps or []:
+        if st.step_type != "tool_call":
+            continue
+        dom = st.tool_domain
+        if dom in _KNOWN_DOMAINS and dom not in domains_touched:
+            domains_touched.append(dom)
+        if st.tool_name in _WRITE_TOOL_NAMES and st.policy_decision == "allow":
+            actions_executed_count += 1
+            if dom in _KNOWN_DOMAINS and dom not in domains_mutated:
+                domains_mutated.append(dom)
+
     return {
         "id": run.id,
         "tenant_id": run.tenant_id,
@@ -113,6 +143,9 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
         "status": run.status,
         "steps_count": run.steps_count,
         "approvals_created": run.approvals_created,
+        "actions_executed_count": actions_executed_count,
+        "domains_touched": domains_touched,
+        "domains_mutated": domains_mutated,
         "input_tokens": run.input_tokens,
         "output_tokens": run.output_tokens,
         "estimated_cost_usd": run.estimated_cost_usd,

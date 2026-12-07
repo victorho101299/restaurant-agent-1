@@ -176,10 +176,15 @@ def evaluate_shift_coverage(
     if member is None:
         raise ValueError(f"Staff member '{staff_member_id}' not found for tenant '{tenant.slug}'.")
 
-    projected_hours = round(member.hours_scheduled_this_week + shift.hours, 1)
-    overtime_hours = round(max(0.0, projected_hours - 40.0), 1)
-    regular_hours = round(max(0.0, shift.hours - overtime_hours), 1)
-    estimated_cost = round(regular_hours * member.hourly_rate + overtime_hours * member.hourly_rate * 1.5, 2)
+    if shift.staff_member_id == member.id:
+        projected_hours = round(member.hours_scheduled_this_week, 1)
+        overtime_hours = 0.0
+        estimated_cost = round(shift.hours * member.hourly_rate, 2)
+    else:
+        projected_hours = round(member.hours_scheduled_this_week + shift.hours, 1)
+        overtime_hours = round(min(shift.hours, max(0.0, projected_hours - 40.0)), 1)
+        regular_hours = round(max(0.0, shift.hours - overtime_hours), 1)
+        estimated_cost = round(regular_hours * member.hourly_rate + overtime_hours * member.hourly_rate * 1.5, 2)
     return {
         "shift": shift,
         "member": member,
@@ -203,12 +208,26 @@ def assign_shift_coverage(
     shift: ShiftAssignment = info["shift"]
     member: StaffMember = info["member"]
 
+    prev_member_id = shift.staff_member_id
+    if prev_member_id and prev_member_id != member.id:
+        prev_member = db.scalar(
+            select(StaffMember).where(
+                StaffMember.id == prev_member_id,
+                StaffMember.tenant_id == tenant.id,
+            )
+        )
+        if prev_member is not None:
+            prev_member.hours_scheduled_this_week = round(
+                max(0.0, prev_member.hours_scheduled_this_week - shift.hours), 1
+            )
+
     shift.staff_member_id = member.id
     shift.staff_name = member.name
     shift.status = "covered"
     if notes:
         shift.notes = notes
-    member.hours_scheduled_this_week = info["projected_weekly_hours"]
+    if prev_member_id != member.id:
+        member.hours_scheduled_this_week = info["projected_weekly_hours"]
 
     shift_summary = f"{shift.shift_date.isoformat()} {shift.daypart} {shift.role} ({shift.start_time}-{shift.end_time})"
     receipt = connectors.messaging.notify_staff_shift(
@@ -238,8 +257,15 @@ def assign_shift_coverage(
     return {
         "shift_id": shift.id,
         "assigned_to": member.name,
+        "staff_member_id": member.id,
         "role": shift.role,
+        "daypart": shift.daypart,
+        "start_time": shift.start_time,
+        "end_time": shift.end_time,
+        "hours": shift.hours,
         "shift_date": shift.shift_date.isoformat(),
+        "status": shift.status,
+        "projected_weekly_hours": member.hours_scheduled_this_week,
         "overtime_hours": info["overtime_hours"],
         "estimated_cost": info["estimated_cost"],
         "notification": receipt.message,

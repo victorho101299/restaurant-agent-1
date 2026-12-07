@@ -1,5 +1,5 @@
 /* 備膳智腦 PWA Service Worker — Static shell cache + network-first API */
-const CACHE_NAME = "beishan-pwa-v4";
+const CACHE_NAME = "beishan-pwa-v5";
 const STATIC_ASSETS = [
   "/static/styles.css",
   "/static/app.js",

@@ -278,3 +278,165 @@ def test_tool_registry_and_english_conversational_scheduling_prompt(client: Test
 
     after_hours = _staff_by_name(after, "陳嘉儀")["hours_scheduled_this_week"]
     assert after_hours == round(before_hours + 4.0, 1)
+
+
+def test_morning_prep_brief_playbook_updates_schedule_and_executes_po_approval(client: TestClient):
+    """Test 7: morning_prep_brief playbook mutates schedule live, returns owner-safe metadata, and PO approval creates PurchaseOrder."""
+    slug = "wan-chai-bistro"
+    _login_owner(client, "lin@wanchaibistro.hk", slug)
+
+    ws_before = client.get(f"/api/tenants/{slug}/workspace").json()
+    sched_before = ws_before["scheduling"]
+    before_open_shifts = [
+        sh for sh in sched_before["shifts"] if sh["status"] in ("open_gap", "callout")
+    ]
+    assert sched_before["open_gaps_count"] >= 2
+    assert len(before_open_shifts) == sched_before["open_gaps_count"]
+    before_hours_by_name = {
+        m["name"]: m["hours_scheduled_this_week"] for m in sched_before["staff"]
+    }
+    before_po_ids = {po["id"] for po in ws_before["purchase_orders"]}
+
+    resp = client.post(
+        f"/api/tenants/{slug}/agent/playbook",
+        json={"playbook_id": "morning_prep_brief"},
+    )
+    assert resp.status_code == 200, f"Playbook failed: {resp.text}"
+    run = resp.json()["run"]
+    assert run["steps"] == [], "Owner must not receive internal tool call trace"
+    assert "scheduling" in run["domains_mutated"]
+    assert run["actions_executed_count"] >= len(before_open_shifts)
+    assert run["approvals_created"] >= 1
+
+    ws_after_pb = client.get(f"/api/tenants/{slug}/workspace").json()
+    sched_after = ws_after_pb["scheduling"]
+    assert sched_after["open_gaps_count"] < sched_before["open_gaps_count"]
+    assert sched_after["open_gaps_count"] == 0
+
+    shifts_by_id = {sh["shift_id"]: sh for sh in sched_after["shifts"]}
+    expected_added_hours: dict[str, float] = {}
+    for orig in before_open_shifts:
+        updated = shifts_by_id[orig["shift_id"]]
+        assert updated["status"] == "covered"
+        assert updated["staff_name"] is not None
+        expected_added_hours[updated["staff_name"]] = round(
+            expected_added_hours.get(updated["staff_name"], 0.0) + orig["hours"], 1
+        )
+
+    for staff_name, added_h in expected_added_hours.items():
+        after_h = _staff_by_name(sched_after, staff_name)["hours_scheduled_this_week"]
+        assert after_h == round(before_hours_by_name[staff_name] + added_h, 1)
+
+    # Approve the queued supplier PO approval and verify PurchaseOrder is created
+    pending = client.get(f"/api/tenants/{slug}/approvals?status=pending").json()["approvals"]
+    po_approval = next(
+        (a for a in pending if a["tool_name"] == "create_supplier_purchase_order"),
+        None,
+    )
+    assert po_approval is not None, f"Expected pending PO approval, got: {pending}"
+
+    approve_resp = client.post(
+        f"/api/tenants/{slug}/approvals/{po_approval['id']}/approve",
+        json={"note": "批准開市補貨採購單"},
+    )
+    assert approve_resp.status_code == 200, f"PO approval failed: {approve_resp.text}"
+    assert approve_resp.json()["approval"]["status"] == "executed"
+
+    ws_after_po = client.get(f"/api/tenants/{slug}/workspace").json()
+    new_pos = [po for po in ws_after_po["purchase_orders"] if po["id"] not in before_po_ids]
+    assert len(new_pos) == 1
+    assert new_pos[0]["total_cost"] > 0
+
+
+def test_chat_typed_playbook_requests_and_menu_review_approval_mutations(client: TestClient):
+    """Test 8: Typing playbook requests in unified /agent/chat works and approvals mutate MenuItem & GuestReview in DB."""
+    slug = "wan-chai-bistro"
+    _login_owner(client, "lin@wanchaibistro.hk", slug)
+
+    # 1) Chat-typed morning prep brief updates schedule live
+    sched_before = _get_scheduling(client, slug)
+    assert sched_before["open_gaps_count"] >= 2
+
+    chat_morning = client.post(
+        f"/api/tenants/{slug}/agent/chat",
+        json={"prompt": "執行開市備貨與更表簡報"},
+    )
+    assert chat_morning.status_code == 200
+    morning_run = chat_morning.json()["run"]
+    assert morning_run["steps"] == []
+    assert "scheduling" in morning_run["domains_mutated"]
+    assert morning_run["actions_executed_count"] >= 1
+    sched_after = _get_scheduling(client, slug)
+    assert sched_after["open_gaps_count"] < sched_before["open_gaps_count"]
+
+    # 2) Chat-typed weekly menu engineering queues update_menu_item_price; owner approval mutates MenuItem price
+    ws_before_menu = client.get(f"/api/tenants/{slug}/workspace").json()
+    menu_before_by_name = {
+        item["name"]: item for item in ws_before_menu["menu_engineering"]["items"]
+    }
+
+    chat_menu = client.post(
+        f"/api/tenants/{slug}/agent/chat",
+        json={"prompt": "執行每週餐牌毛利矩陣優化"},
+    )
+    assert chat_menu.status_code == 200
+    menu_run = chat_menu.json()["run"]
+    assert menu_run["steps"] == []
+    assert menu_run["approvals_created"] >= 1
+
+    pending_menu = client.get(f"/api/tenants/{slug}/approvals?status=pending").json()["approvals"]
+    menu_approval = next(
+        (a for a in pending_menu if a["tool_name"] == "update_menu_item_price"),
+        None,
+    )
+    assert menu_approval is not None, f"Expected pending update_menu_item_price approval, got: {pending_menu}"
+    target_item_name = menu_approval["arguments"]["item_name"]
+    proposed_price = menu_approval["arguments"]["new_price"]
+    assert menu_before_by_name[target_item_name]["price"] != proposed_price
+
+    approve_menu = client.post(
+        f"/api/tenants/{slug}/approvals/{menu_approval['id']}/approve",
+        json={"note": "批准人氣薄利菜微調售價"},
+    )
+    assert approve_menu.status_code == 200
+    assert approve_menu.json()["approval"]["status"] == "executed"
+
+    ws_after_menu = client.get(f"/api/tenants/{slug}/workspace").json()
+    menu_after_by_name = {
+        item["name"]: item for item in ws_after_menu["menu_engineering"]["items"]
+    }
+    assert menu_after_by_name[target_item_name]["price"] == proposed_price
+
+    # 3) Chat-typed reputation sweep queues publish_review_reply for negative review; owner approval mutates GuestReview
+    chat_rep = client.post(
+        f"/api/tenants/{slug}/agent/chat",
+        json={"prompt": "執行 OpenRice / Google 口碑巡檢"},
+    )
+    assert chat_rep.status_code == 200
+    rep_run = chat_rep.json()["run"]
+    assert rep_run["steps"] == []
+    assert rep_run["approvals_created"] >= 1
+
+    pending_rep = client.get(f"/api/tenants/{slug}/approvals?status=pending").json()["approvals"]
+    rev_approval = next(
+        (a for a in pending_rep if a["tool_name"] == "publish_review_reply"),
+        None,
+    )
+    assert rev_approval is not None, f"Expected pending publish_review_reply approval, got: {pending_rep}"
+    target_review_id = rev_approval["arguments"]["review_id"]
+    expected_reply = rev_approval["arguments"]["reply_text"]
+
+    approve_rev = client.post(
+        f"/api/tenants/{slug}/approvals/{rev_approval['id']}/approve",
+        json={"note": "批准公開回覆食評"},
+    )
+    assert approve_rev.status_code == 200
+    assert approve_rev.json()["approval"]["status"] == "executed"
+
+    ws_after_rev = client.get(f"/api/tenants/{slug}/workspace").json()
+    rev_after_by_id = {
+        r["review_id"]: r for r in ws_after_rev["reviews"]["reviews"]
+    }
+    assert rev_after_by_id[target_review_id]["reply_status"] == "published"
+    assert rev_after_by_id[target_review_id]["reply_text"] == expected_reply
+

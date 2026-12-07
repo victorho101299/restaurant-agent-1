@@ -539,7 +539,9 @@ class DemoSimulationAdapter:
             k in prompt_l
             for k in (
                 "庫存", "備貨", "補貨", "叫貨", "採購", "臨期", "報損", "棄置", "食材", "供應商", "開市", "簡報", "盤點",
-                "库存", "采购", "盘点", "inventory", "par", "stock", "order", "po", "supplier", "waste", "morning", "prep", "brief",
+                "收市", "埋數", "核心成本",
+                "库存", "采购", "盘点", "inventory", "par", "stock", "order", "po", "supplier", "waste",
+                "morning", "prep", "brief", "closeout", "nightly", "pnl",
             )
         )
         want_sales = any(
@@ -552,7 +554,7 @@ class DemoSimulationAdapter:
         want_menu = any(
             k in prompt_l
             for k in (
-                "菜式", "餐牌", "菜單", "矩陣", "調價", "加價", "人氣", "明星菜", "滯銷", "定價",
+                "菜式", "餐牌", "菜單", "矩陣", "調價", "加價", "人氣", "明星菜", "滯銷", "定價", "售價",
                 "菜品", "菜单", "调价", "menu", "reprice", "price", "plowhorse", "star", "engineering", "dish",
             )
         )
@@ -560,13 +562,15 @@ class DemoSimulationAdapter:
             any(
                 k in prompt_l
                 for k in (
-                    "更表", "排班", "編更", "编更", "補位", "頂班", "請假", "欠人", "缺崗", "人工", "加班", "補鐘", "員工", "開市", "簡報",
+                    "更表", "排班", "編更", "编更", "補位", "補齊", "補滿", "補上", "補返", "填補", "補缺",
+                    "頂班", "頂更", "代班", "請假", "欠人", "缺崗", "缺口", "空缺", "待補", "人工", "加班", "補鐘", "員工",
+                    "開市", "簡報", "收市", "埋數", "核心成本",
                     "安排", "加一更", "加更", "新增班次", "加排", "排一更", "調更", "调更", "調班", "调班", "換人", "换人",
                     "改由", "頂上", "顶上", "頂替", "顶替", "轉俾", "轉畀", "當值", "当值", "返工", "返一更",
                     "取消班次", "取消更", "刪除班次", "刪除更", "删除班次", "刪走", "班次", "更期",
-                    "顶班", "请假", "shift", "schedule", "roster", "labor", "staff", "callout", "cover", "overtime", "ot",
-                    "add shift", "new shift", "reassign", "swap", "cancel shift", "remove shift", "delete shift",
-                    "morning", "prep", "brief",
+                    "顶班", "请假", "填补", "补齐", "shift", "schedule", "roster", "labor", "staff", "callout", "cover", "fill",
+                    "overtime", "ot", "add shift", "new shift", "reassign", "swap", "cancel shift", "remove shift", "delete shift",
+                    "morning", "prep", "brief", "closeout", "nightly", "pnl",
                 )
             )
             or has_time_range
@@ -630,14 +634,16 @@ class DemoSimulationAdapter:
             any(
                 k in prompt_l
                 for k in (
-                    "採購", "叫貨", "補貨", "落單", "起草", "補位", "安排", "回覆", "調價", "加價", "whatsapp",
+                    "採購", "叫貨", "補貨", "落單", "起草", "補位", "補齊", "補滿", "補上", "補返", "填補", "補缺",
+                    "安排", "回覆", "調價", "加價", "微調", "售價", "whatsapp",
                     "推廣", "優惠", "回頭", "開市", "簡報", "巡檢", "優化", "處理", "建議",
                     "加一更", "加更", "新增", "加排", "排一更", "排班", "編更", "编更",
                     "調更", "调更", "調班", "调班", "換人", "换人", "換更", "换更", "換成", "换成",
-                    "改由", "頂上", "顶上", "頂替", "顶替", "轉俾", "轉畀", "當值", "当值", "返工", "返一更",
+                    "改由", "改為", "改为", "設為", "设为", "轉為", "转为",
+                    "頂上", "顶上", "頂替", "顶替", "頂更", "代班", "轉俾", "轉畀", "當值", "当值", "返工", "返一更",
                     "取消", "刪除", "删除", "刪走", "删走", "俾", "畀",
-                    "采购", "顶班", "回复", "调价", "活动",
-                    "order", "po", "restock", "draft", "create", "cover", "assign", "reply",
+                    "采购", "顶班", "填补", "补齐", "回复", "调价", "活动",
+                    "order", "po", "restock", "draft", "create", "cover", "fill", "assign", "unassign", "reply",
                     "respond", "reprice", "price", "campaign", "outreach", "brief", "prep",
                     "sweep", "optimize", "reputation", "engineering", "win back",
                     "schedule", "add shift", "new shift", "reassign", "swap", "replace",
@@ -677,7 +683,7 @@ class DemoSimulationAdapter:
                             )
                         )
 
-            # 2) 對話式智能排班（取消班次 / 調更換人 / 新增班次）及既有缺口補位邏輯
+            # 2) 對話式智能排班（取消班次 / 調更換人 / 新增班次）及多缺口智能補位邏輯
             scheduling_write_tools = {
                 "assign_shift_coverage",
                 "schedule_staff_shift",
@@ -704,9 +710,19 @@ class DemoSimulationAdapter:
                     target_staff = matched_staff[0]
 
                 is_generic_playbook = any(
-                    k in prompt_l for k in ("開市備貨", "簡報", "morning", "prep", "brief")
+                    k in prompt_l for k in ("開市備貨", "開市簡報", "開市", "簡報", "morning", "prep", "brief")
                 )
-                is_unassign_cue = any(k in prompt_l for k in ("空缺", "待補", "無人", "不指派", "unassign"))
+                is_unassign_cue = (
+                    any(
+                        k in prompt_l
+                        for k in (
+                            "設為空缺", "設為待補", "改為空缺", "改為待補", "轉為空缺", "轉為待補",
+                            "设为空缺", "改为空缺", "转为空缺", "取消指派", "不指派", "無人當值", "無人", "留空",
+                            "unassign", "leave open",
+                        )
+                    )
+                    and not any(k in prompt_l for k in ("改由", "補位", "補上", "補返", "填補", "頂上", "頂替", "頂班"))
+                )
                 is_cancel_intent = (
                     any(k in prompt_l for k in ("取消", "刪除", "删除", "刪走", "删走", "cancel", "remove", "delete"))
                     and not is_unassign_cue
@@ -716,14 +732,22 @@ class DemoSimulationAdapter:
                     k in prompt_l
                     for k in (
                         "改由", "換人", "换人", "換更", "换更", "換成", "换成", "換俾", "轉俾", "轉畀",
-                        "調更", "调更", "調班", "调班", "頂上", "顶上", "頂替", "顶替", "改為", "改为",
+                        "調更", "调更", "調班", "调班", "頂上", "顶上", "頂替", "顶替", "頂更", "代班",
+                        "改為", "改为", "設為", "设为", "轉為", "转为",
                         "swap", "reassign", "replace",
                     )
                 )
                 is_named_gap_fill = (
                     target_staff is not None
                     and not is_generic_playbook
-                    and any(k in prompt_l for k in ("補位", "補上", "補返", "頂班", "顶班", "缺口", "請假", "请假", "cover", "callout"))
+                    and not is_unassign_cue
+                    and any(
+                        k in prompt_l
+                        for k in (
+                            "補位", "補上", "補返", "填補", "補缺", "頂班", "顶班", "頂更", "代班",
+                            "缺口", "空缺", "請假", "请假", "cover", "callout", "fill",
+                        )
+                    )
                 )
                 is_explicit_add_kw = any(
                     k in prompt_l for k in ("加一更", "加更", "新增", "加排", "排一更", "add shift", "new shift")
@@ -737,8 +761,15 @@ class DemoSimulationAdapter:
                     or explicit_time
                 )
                 is_gap_only_prompt = (
-                    any(k in prompt_l for k in ("補位", "請假", "请假", "欠人", "缺崗", "callout"))
+                    any(
+                        k in prompt_l
+                        for k in (
+                            "補位", "補齊", "補滿", "填補", "補缺", "請假", "请假", "欠人", "缺崗",
+                            "缺口", "空缺", "待補", "callout", "fill",
+                        )
+                    )
                     and not is_explicit_add_kw
+                    and not is_unassign_cue
                     and target_staff is None
                 )
 
@@ -763,8 +794,8 @@ class DemoSimulationAdapter:
                             )
                         )
 
-                # (b) 調更／換人／指定員工頂替現有班次或空缺
-                elif (is_reassign_kw or is_named_gap_fill) and not is_generic_playbook:
+                # (b) 調更／換人／設為空缺／指定員工頂替現有班次或空缺
+                elif (is_reassign_kw or is_named_gap_fill or is_unassign_cue) and not is_generic_playbook:
                     handled_conversational_shift = True
                     new_staff = None if is_unassign_cue else target_staff
                     staff_hint = source_staff if source_staff is not None else (target_staff if is_unassign_cue else None)
@@ -832,30 +863,76 @@ class DemoSimulationAdapter:
                         )
                     )
 
-                # (d) 既有邏輯：為首個請假／缺人更期安排最低加班成本員工補位
+                # (d) 智能補位：按最低加班成本及避免同時段重疊原則，自動為所有符合條件的請假／缺人更期安排補位
                 if not handled_conversational_shift and any(
                     k in prompt_l
                     for k in (
-                        "更表", "排班", "編更", "補位", "頂班", "請假", "欠人", "開市", "備貨", "簡報",
-                        "顶班", "shift", "schedule", "cover", "callout", "morning", "prep", "brief",
+                        "更表", "排班", "編更", "補位", "補齊", "補滿", "填補", "補缺", "頂班", "請假", "欠人",
+                        "缺口", "空缺", "待補", "開市", "備貨", "簡報",
+                        "顶班", "填补", "补齐", "shift", "schedule", "cover", "fill", "callout", "morning", "prep", "brief",
                     )
                 ):
                     gaps = sched_data.get("open_gaps") or []
-                    for gap in gaps[:1]:
+                    target_gaps = gaps
+                    if not is_generic_playbook and (explicit_date or explicit_daypart or explicit_role):
+                        filtered = [
+                            g
+                            for g in gaps
+                            if (not explicit_date or g.get("shift_date") == target_date)
+                            and (not explicit_daypart or g.get("daypart") == explicit_daypart)
+                            and (not explicit_role or g.get("role") == explicit_role)
+                        ]
+                        if filtered:
+                            target_gaps = filtered
+
+                    staff_by_id = {m["id"]: m for m in staff_list if m.get("id")}
+                    projected_hours = {
+                        m["id"]: float(m.get("hours_scheduled_this_week", 0.0))
+                        for m in staff_list
+                        if m.get("id")
+                    }
+                    booked_slots: set[tuple[str, str, str]] = {
+                        (str(sh["staff_member_id"]), str(sh.get("shift_date") or ""), str(sh.get("daypart") or ""))
+                        for sh in shifts_list
+                        if sh.get("staff_member_id") and sh.get("status") in ("scheduled", "covered")
+                    }
+
+                    for gap in target_gaps[:5]:
                         cands = gap.get("eligible_candidates") or []
-                        if cands:
-                            best = cands[0]
-                            phase2_calls.append(
-                                ToolCallRequest(
-                                    id=f"tc_{uuid.uuid4().hex[:8]}",
-                                    name="assign_shift_coverage",
-                                    arguments={
-                                        "shift_id": gap["shift_id"],
-                                        "staff_member_id": best["staff_member_id"],
-                                        "notes": f"備膳智腦按最低 OT 加班成本推薦（預計加班 {best['overtime_hours_triggered']}h）。",
-                                    },
-                                )
+                        if not cands:
+                            continue
+                        shift_hours = float(gap.get("hours", 0.0))
+                        g_date = str(gap.get("shift_date") or "")
+                        g_daypart = str(gap.get("daypart") or "")
+                        scored: list[tuple[float, int, float, float, dict[str, Any]]] = []
+                        for c in cands:
+                            sid = str(c["staff_member_id"])
+                            cur_h = projected_hours.get(sid, float(c.get("current_weekly_hours", 0.0)))
+                            new_h = round(cur_h + shift_hours, 1)
+                            ot_h = round(min(shift_hours, max(0.0, new_h - 40.0)), 1)
+                            rate = float(staff_by_id.get(sid, {}).get("hourly_rate", 82.0))
+                            reg_h = max(0.0, shift_hours - ot_h)
+                            cost = round(reg_h * rate + ot_h * rate * 1.5, 2)
+                            conflict = 1 if (sid, g_date, g_daypart) in booked_slots else 0
+                            scored.append((ot_h, conflict, cost, cur_h, c))
+                        scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+                        ot_h, _, _, _, best = scored[0]
+                        best_sid = str(best["staff_member_id"])
+                        projected_hours[best_sid] = round(
+                            projected_hours.get(best_sid, float(best.get("current_weekly_hours", 0.0))) + shift_hours, 1
+                        )
+                        booked_slots.add((best_sid, g_date, g_daypart))
+                        phase2_calls.append(
+                            ToolCallRequest(
+                                id=f"tc_{uuid.uuid4().hex[:8]}",
+                                name="assign_shift_coverage",
+                                arguments={
+                                    "shift_id": gap["shift_id"],
+                                    "staff_member_id": best_sid,
+                                    "notes": f"備膳智腦按最低 OT 加班成本推薦（預計加班 {ot_h}h）。",
+                                },
                             )
+                        )
 
             # 3) 為最高優先級未回覆食評起草公開回覆
             if (
@@ -891,7 +968,7 @@ class DemoSimulationAdapter:
             if (
                 "analyze_menu_engineering" in tool_results
                 and "update_menu_item_price" not in called_names
-                and any(k in prompt_l for k in ("菜式", "餐牌", "菜單", "矩陣", "調價", "加價", "人氣", "優化", "菜品", "调价", "menu", "reprice", "price", "engineering", "plowhorse", "optimize"))
+                and any(k in prompt_l for k in ("菜式", "餐牌", "菜單", "矩陣", "調價", "加價", "微調", "售價", "人氣", "優化", "菜品", "调价", "menu", "reprice", "price", "engineering", "plowhorse", "optimize"))
             ):
                 menu_data = tool_results["analyze_menu_engineering"][-1]
                 plowhorses = [i for i in (menu_data.get("items") or []) if i.get("quadrant") == "Plowhorse"]
@@ -995,10 +1072,59 @@ class DemoSimulationAdapter:
         if "get_shift_schedule" in tool_results:
             sc = tool_results["get_shift_schedule"][-1]
             ot_names = "、".join(s["name"] for s in (sc.get("near_overtime_staff") or [])) or "暫無臨近加班員工"
+            auto_covered = sum(
+                1
+                for r in tool_results.get("assign_shift_coverage", [])
+                if r.get("status") != "pending_approval" and "error" not in r
+            )
+            auto_reassign_covered = sum(
+                1
+                for r in tool_results.get("reassign_staff_shift", [])
+                if r.get("status") == "covered" and "error" not in r
+            )
+            auto_unassigned = sum(
+                1
+                for r in tool_results.get("reassign_staff_shift", [])
+                if r.get("status") == "open_gap" and "error" not in r
+            )
+            auto_added = sum(
+                1
+                for r in tool_results.get("schedule_staff_shift", [])
+                if r.get("status") != "pending_approval" and "error" not in r
+            )
+            auto_added_open = sum(
+                1
+                for r in tool_results.get("schedule_staff_shift", [])
+                if r.get("status") == "open_gap" and "error" not in r
+            )
+            auto_removed = sum(
+                1
+                for r in tool_results.get("remove_staff_shift", [])
+                if r.get("deleted") is True and "error" not in r
+            )
+            added_labor_cost = sum(
+                float(r.get("estimated_cost", 0.0))
+                for r in (
+                    tool_results.get("assign_shift_coverage", []) + tool_results.get("schedule_staff_shift", [])
+                )
+                if r.get("status") not in ("pending_approval", "open_gap") and "error" not in r
+            )
+            orig_gaps = int(sc.get("open_gaps_count", 0))
+            filled_now = auto_covered + auto_reassign_covered
+            rem_gaps = max(0, orig_gaps - filled_now + auto_unassigned + auto_added_open)
+            total_shifts_now = max(0, int(sc.get("total_shifts", 0)) + auto_added - auto_removed)
+            labor_now = float(sc.get("projected_labor_cost_usd", 0.0)) + added_labor_cost
+            if filled_now > 0:
+                gap_line = (
+                    f"- **待補缺人 / 請假更期**：未來 {total_shifts_now} 更原有 {orig_gaps} 個缺口，"
+                    f"本次已自動補位 **{filled_now}** 更，尚餘 **{rem_gaps}** 個待補缺口"
+                )
+            else:
+                gap_line = f"- **待補缺人 / 請假更期**：未來 {total_shifts_now} 更中存在 **{rem_gaps}** 個缺口"
             sections.append(
                 f"### 更表編排與人工預警\n"
-                f"- **待補缺人 / 請假更期**：未來 {sc.get('total_shifts', 0)} 更中存在 **{sc.get('open_gaps_count', 0)}** 個缺口\n"
-                f"- **已編更預計人工**：HK${sc.get('projected_labor_cost_usd', 0):,.2f}\n"
+                f"{gap_line}\n"
+                f"- **已編更預計人工**：HK${labor_now:,.2f}\n"
                 f"- **臨近 40h 加班紅線**：{ot_names}"
             )
 
@@ -1039,6 +1165,23 @@ class DemoSimulationAdapter:
                     )
                 elif "error" in res:
                     action_lines.append(f"- **【攔截／異常】** `{write_tool}`：{res['error']}")
+                elif write_tool == "assign_shift_coverage":
+                    daypart_lbl = f" {res.get('daypart')}" if res.get("daypart") else ""
+                    time_span = (
+                        f"（{res.get('start_time')}-{res.get('end_time')}）"
+                        if res.get("start_time") and res.get("end_time")
+                        else ""
+                    )
+                    proj_h = res.get("projected_weekly_hours")
+                    ot_h = res.get("overtime_hours", 0.0)
+                    cost_val = res.get("estimated_cost", 0.0)
+                    hrs_note = f"，本週累計 {proj_h}h" if proj_h is not None else ""
+                    ot_note = f"／OT {ot_h}h" if ot_h and ot_h > 0 else "／零加班"
+                    notif = res.get("notification") or ""
+                    action_lines.append(
+                        f"- **【已自動執行 · 更表補位】** {res.get('shift_date')}{daypart_lbl} {res.get('role')}{time_span}"
+                        f" → **{res.get('assigned_to')}**（預估人工 HK${cost_val:,.2f}{hrs_note}{ot_note}，已同步更新更表）。{notif}"
+                    )
                 elif write_tool == "schedule_staff_shift":
                     staff_lbl = res.get("staff_name") or "待補空缺"
                     hrs_val = res.get("hours", 0.0)

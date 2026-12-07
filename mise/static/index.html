@@ -231,7 +231,7 @@
               <div class="block-head">
                 <div>
                   <h2 class="section-title">備膳營運智能體助手</h2>
-                  <p class="muted-text">實時讀取 POS 營業額、庫存、更表及 OpenRice / Google 食評；高風險操作自動送入老闆審批隊列。</p>
+                  <p class="muted-text">單一整合營運與對話編更入口：實時讀取 POS 營業額、庫存、每週更表及 OpenRice / Google 食評，支援廣東話／中文對話排班、調更、叫貨與口碑管理；高風險或 OT 加班操作自動送入老闆審批隊列。</p>
                 </div>
                 <span id="active-policy-badge" class="tag">副駕駛模式</span>
               </div>
@@ -242,15 +242,27 @@
                 <textarea
                   id="agent-prompt-input"
                   rows="3"
-                  placeholder="例如：安排周浩然明日午市做樓面侍應 11:00-15:00、將明日晚市樓面改由陳嘉儀頂上、排查低庫存叫貨…"
+                  placeholder="直接用廣東話／中文下達營運或排班指令，例如：「安排周浩然明日午市做樓面侍應 11:00-15:00」、「將明日晚市樓面改由陳嘉儀當值」、「排查低庫存並起草叫貨單」…"
                   required
                 ></textarea>
                 <div class="composer-bar">
-                  <div class="prompt-chips">
-                    <button type="button" class="chip-btn" data-prompt="覆盤近7日營業額及核心成本率，找出食材和人工利潤漏洞並檢查報損。">核心成本覆盤</button>
-                    <button type="button" class="chip-btn" data-prompt="檢查低於安全線的庫存並向最高優先級供應商起草叫貨採購單。">起草叫貨採購單</button>
-                    <button type="button" class="chip-btn" data-prompt="排查晚市請假及欠人更期，優先按零加班 OT 原則安排員工補位。">智能更表補位</button>
-                    <button type="button" class="chip-btn" data-prompt="幫我安排周浩然明日午市做樓面侍應 11:00-15:00">對話排班：安排周浩然明日午市樓面</button>
+                  <div class="prompt-chips-wrap">
+                    <div class="prompt-chip-group" aria-label="日常營運指令">
+                      <span class="prompt-chip-label">營運</span>
+                      <div class="prompt-chips">
+                        <button type="button" class="chip-btn" data-prompt="覆盤近7日營業額及核心成本率，找出食材和人工利潤漏洞並檢查報損。">核心成本覆盤</button>
+                        <button type="button" class="chip-btn" data-prompt="檢查低於安全線的庫存並向最高優先級供應商起草叫貨採購單。">起草叫貨採購單</button>
+                        <button type="button" class="chip-btn" data-prompt="排查晚市請假及欠人更期，優先按零加班 OT 原則安排員工補位。">智能更表補位</button>
+                      </div>
+                    </div>
+                    <div class="prompt-chip-group" aria-label="對話排班指令">
+                      <span class="prompt-chip-label">對話編更</span>
+                      <div class="prompt-chips">
+                        <button type="button" class="chip-btn chip-btn-schedule" data-prompt="幫我安排周浩然明日午市做樓面侍應 11:00-15:00">安排周浩然明日午市樓面</button>
+                        <button type="button" class="chip-btn chip-btn-schedule" data-prompt="將明日晚市樓面侍應改由陳嘉儀當值">將明日晚市樓面改由陳嘉儀當值</button>
+                        <button type="button" class="chip-btn chip-btn-schedule" data-prompt="幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00">安排王偉文明日晚市炒鍋（OT審批）</button>
+                      </div>
+                    </div>
                   </div>
                   <button type="submit" id="btn-send-prompt" class="btn btn-primary">發送指令</button>
                 </div>
@@ -265,6 +277,7 @@
               <div id="active-run-output" class="briefing-body muted-text">
                 點擊上方任一營運劇本或輸入指令，備膳智腦將實時查閱餐廳數據、通過風控護欄校驗並輸出營運簡報。
               </div>
+              <div id="active-run-actions" class="briefing-actions hidden"></div>
               <div id="active-run-trace" class="trace-list hidden"></div>
             </div>
           </div>

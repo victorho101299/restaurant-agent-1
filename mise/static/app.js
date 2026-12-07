@@ -25,10 +25,6 @@ const state = {
     staff_member_id: "",
     notes: "",
   },
-  aiShiftPrompt: "",
-  aiShiftLoading: false,
-  aiShiftReply: null,
-  aiShiftReplyCollapsed: false,
   onboardModalOpen: false,
   closingModalViaHistory: false,
 };
@@ -193,6 +189,7 @@ function showToast(msg) {
 async function api(path, options = {}) {
   const resp = await fetch(path, {
     credentials: "same-origin",
+    cache: "no-store",
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
@@ -539,11 +536,6 @@ async function refreshFounder() {
 }
 
 async function loadWorkspace(slug) {
-  if (state.activeSlug && state.activeSlug !== slug) {
-    state.aiShiftReply = null;
-    state.aiShiftReplyCollapsed = false;
-    state.aiShiftPrompt = "";
-  }
   state.activeSlug = slug;
   state.workspace = await api(`/api/tenants/${slug}/workspace`);
   const runs = state.workspace.runs || [];
@@ -584,6 +576,26 @@ function switchView(viewName) {
   } else if (state.workspace) {
     navigateTo(`/r/${state.workspace.tenant.slug}`, true);
     renderHeader();
+  }
+}
+
+function openOperationsTab(tabName) {
+  state.opsTab = tabName;
+  document.querySelectorAll(".subtab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.opsTab === tabName);
+  });
+  document.querySelectorAll(".ops-pane").forEach((p) => p.classList.add("hidden"));
+  const pane = $(`ops-${tabName}`);
+  if (pane) pane.classList.remove("hidden");
+  switchView("operations");
+}
+
+function focusFrontPageAgent() {
+  switchView("agent");
+  const input = $("agent-prompt-input");
+  if (input) {
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    input.focus();
   }
 }
 
@@ -660,10 +672,6 @@ function bindEvents() {
     state.workspace = null;
     state.founderData = null;
     state.activeSlug = null;
-    state.aiShiftReply = null;
-    state.aiShiftReplyCollapsed = false;
-    state.aiShiftPrompt = "";
-    state.aiShiftLoading = false;
     const nextPath = prevRole === "founder" ? "/founder/login" : prevSlug ? `/r/${prevSlug}/login` : "/login";
     navigateTo(nextPath, true);
     await bootstrapForCurrentRoute();
@@ -711,10 +719,16 @@ function bindEvents() {
         body: JSON.stringify({ prompt }),
       });
       $("agent-prompt-input").value = "";
-      await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+      await loadWorkspace(state.activeSlug);
+      await refreshFounder();
       state.selectedRunId = res.run.id;
       renderActiveRun();
-      showToast(`執行完成（共 ${res.run.steps_count} 步，新增 ${res.run.approvals_created} 項待批核）`);
+      renderRecentRuns();
+      showToast(
+        res.run.approvals_created > 0
+          ? `執行完成，新增 ${res.run.approvals_created} 項待批核，各業務看板已同步更新。`
+          : "執行完成，更表及各業務看板已同步更新。"
+      );
     } catch (err) {
       showToast(`執行失敗：${err.message}`);
     } finally {
@@ -842,19 +856,29 @@ function bindEvents() {
 
 async function triggerPlaybook(playbookId) {
   if (!state.activeSlug) return;
+  const pbButtons = document.querySelectorAll(".playbook-btn");
+  pbButtons.forEach((b) => (b.disabled = true));
   showToast(`正在執行「${labelOf("playbookName", playbookId)}」…`);
   try {
     const res = await api(`/api/tenants/${state.activeSlug}/agent/playbook`, {
       method: "POST",
       body: JSON.stringify({ playbook_id: playbookId }),
     });
-    await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
+    await loadWorkspace(state.activeSlug);
+    await refreshFounder();
     state.selectedRunId = res.run.id;
     switchView("agent");
     renderActiveRun();
-    showToast(`劇本完成（${res.run.steps_count} 步，新增 ${res.run.approvals_created} 項待批核）`);
+    renderRecentRuns();
+    showToast(
+      res.run.approvals_created > 0
+        ? `劇本完成，新增 ${res.run.approvals_created} 項待批核，更表及各業務看板已同步更新。`
+        : "劇本完成，更表及各業務看板已同步更新。"
+    );
   } catch (err) {
     showToast(`劇本執行失敗：${err.message}`);
+  } finally {
+    pbButtons.forEach((b) => (b.disabled = false));
   }
 }
 
@@ -958,6 +982,7 @@ function renderActiveRun() {
   const runs = state.workspace.runs || [];
   const run = runs.find((r) => r.id === state.selectedRunId) || runs[0];
   const headingEl = $("briefing-heading");
+  const actionsEl = $("active-run-actions");
   const traceEl = $("active-run-trace");
 
   if (headingEl) {
@@ -969,6 +994,10 @@ function renderActiveRun() {
     $("active-run-output").innerHTML = isFounder
       ? '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出簡報與工具調用軌跡。</p>'
       : '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出營運簡報。</p>';
+    if (actionsEl) {
+      actionsEl.innerHTML = "";
+      actionsEl.classList.add("hidden");
+    }
     traceEl.innerHTML = "";
     traceEl.classList.add("hidden");
     return;
@@ -978,6 +1007,30 @@ function renderActiveRun() {
     ? `${labelOf("provider", run.provider_used)} (${run.model_used}) · ${run.steps_count} 步 · ${run.latency_ms}ms · ${fmtMoney(run.estimated_cost_usd)}`
     : `${run.created_at ? run.created_at.slice(0, 16).replace("T", " ") : "剛剛完成"}`;
   $("active-run-output").innerHTML = renderMarkdownLite(run.final_response);
+
+  if (actionsEl) {
+    const approvalsCreated = Number(run.approvals_created || 0);
+    const buttons = [];
+    if (approvalsCreated > 0) {
+      buttons.push(
+        `<button type="button" class="btn btn-sm btn-approval-jump" data-jump-view="approvals">前往「待老闆批核」確認 (${approvalsCreated})</button>`
+      );
+    }
+    buttons.push(
+      `<button type="button" class="btn btn-secondary btn-sm" data-jump-ops="scheduling">查看每週更表 →</button>`,
+      `<button type="button" class="btn btn-secondary btn-sm" data-jump-ops="inventory">查看庫存／採購單 →</button>`,
+      `<button type="button" class="btn btn-secondary btn-sm" data-jump-ops="analytics">查看餐牌毛利 →</button>`,
+      `<button type="button" class="btn btn-secondary btn-sm" data-jump-ops="guests">查看食評口碑 →</button>`
+    );
+    actionsEl.innerHTML = `<span class="briefing-actions-label">快速核對更新：</span>${buttons.join("")}`;
+    actionsEl.classList.remove("hidden");
+    actionsEl.querySelectorAll("[data-jump-view]").forEach((btn) => {
+      btn.addEventListener("click", () => switchView(btn.dataset.jumpView));
+    });
+    actionsEl.querySelectorAll("[data-jump-ops]").forEach((btn) => {
+      btn.addEventListener("click", () => openOperationsTab(btn.dataset.jumpOps));
+    });
+  }
 
   if (!isFounder) {
     traceEl.innerHTML = "";
@@ -1140,8 +1193,13 @@ async function decideApproval(approvalId, action) {
       method: "POST",
       body: JSON.stringify({ note }),
     });
-    await Promise.all([loadWorkspace(state.activeSlug), refreshFounder()]);
-    showToast(action === "approve" ? "已批核並透過供應商／訊息通道執行。" : "已駁回並記入審計日誌。");
+    await loadWorkspace(state.activeSlug);
+    await refreshFounder();
+    showToast(
+      action === "approve"
+        ? "已批核並執行，更表／庫存／餐牌／口碑已同步更新。"
+        : "已駁回並記入審計日誌。"
+    );
   } catch (err) {
     showToast(`審批操作失敗：${err.message}`);
   }
@@ -1561,78 +1619,6 @@ function renderSchedulingPane() {
     })
     .join("");
 
-  // Owner-only AI conversational scheduling inline bar
-  const aiReply = state.aiShiftReply;
-  const aiReplyHtml =
-    canEdit && aiReply
-      ? `
-      <div id="ai-shift-reply" class="ai-shift-reply ${aiReply.approvalsCreated > 0 ? "has-approval" : ""}">
-        <div class="ai-shift-reply-head">
-          <div class="ai-shift-reply-meta">
-            <span class="tag ${aiReply.approvalsCreated > 0 ? "warn" : "ok"}">${aiReply.approvalsCreated > 0 ? "已觸發 OT 審批護欄" : "已同步更新更表"}</span>
-            <span class="ai-shift-reply-prompt" title="${escapeHtml(aiReply.prompt)}">指令：「${escapeHtml(aiReply.prompt)}」</span>
-          </div>
-          <div class="ai-shift-reply-controls">
-            <button type="button" class="text-link ai-shift-toggle" id="btn-ai-shift-toggle">${state.aiShiftReplyCollapsed ? "展開回覆" : "收起"}</button>
-            <button type="button" class="shift-del-btn ai-shift-dismiss" id="btn-ai-shift-dismiss" title="關閉回覆">×</button>
-          </div>
-        </div>
-        ${
-          state.aiShiftReplyCollapsed
-            ? ""
-            : `
-          <div class="ai-shift-reply-body briefing-body">
-            ${renderMarkdownLite(aiReply.response)}
-          </div>
-          ${
-            aiReply.approvalsCreated > 0
-              ? `
-            <div class="ai-shift-reply-actions">
-              <button type="button" class="btn btn-primary btn-sm ai-shift-approval-btn" id="btn-ai-shift-goto-approvals">
-                前往「待老闆批核」確認 (${aiReply.approvalsCreated})
-              </button>
-            </div>`
-              : ""
-          }`
-        }
-      </div>
-    `
-      : "";
-
-  const aiShiftBarHtml = canEdit
-    ? `
-      <div class="ai-shift-bar" id="ai-shift-bar">
-        <div class="ai-shift-head">
-          <div class="ai-shift-title-row">
-            <span class="ai-shift-badge">AI 對話編更助手</span>
-            <span class="muted-text">以自然語言新增、調更、補位或取消班次，自動檢查 40h OT 加班護欄並同步更新更表</span>
-          </div>
-        </div>
-        <form id="ai-shift-form" class="ai-shift-form">
-          <input
-            id="ai-shift-input"
-            type="text"
-            class="text-input ai-shift-input"
-            value="${escapeHtml(state.aiShiftPrompt || "")}"
-            placeholder="直接用廣東話／中文同 AI 講點排更，例如：「安排周浩然明日午市樓面 11:00-15:00」或「將明日晚市樓面改由陳嘉儀當值」"
-            autocomplete="off"
-            ${state.aiShiftLoading ? "disabled" : ""}
-            required
-          />
-          <button type="submit" id="btn-ai-shift-send" class="btn btn-primary btn-sm ai-shift-submit" ${state.aiShiftLoading ? "disabled" : ""}>
-            ${state.aiShiftLoading ? "AI 排班中…" : "AI 編更"}
-          </button>
-        </form>
-        <div class="ai-shift-chips" aria-label="AI 對話編更範例">
-          <button type="button" class="chip-btn ai-shift-chip" data-ai-shift-prompt="幫我安排周浩然明日午市做樓面侍應 11:00-15:00">安排周浩然明日午市樓面</button>
-          <button type="button" class="chip-btn ai-shift-chip" data-ai-shift-prompt="幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00">安排王偉文明日晚市炒鍋（觸發OT審批）</button>
-          <button type="button" class="chip-btn ai-shift-chip" data-ai-shift-prompt="將明日晚市樓面侍應改由陳嘉儀當值">將明日晚市樓面改由陳嘉儀當值</button>
-        </div>
-        ${aiReplyHtml}
-      </div>
-    `
-    : "";
-
   $("ops-scheduling").innerHTML = `
     <!-- 原有設計（頂部保留，方便直接對比） -->
     <div class="surface-block">
@@ -1665,13 +1651,12 @@ function renderSchedulingPane() {
         <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           ${
             canEdit
-              ? `<button type="button" class="btn btn-primary btn-sm" id="btn-toggle-shift-composer">${comp.open ? "收起新增表單" : "+ 新增班次"}</button>`
+              ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-goto-agent-scheduling">返回首頁 AI 助手對話編更</button>
+                 <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-shift-composer">${comp.open ? "收起新增表單" : "+ 新增班次"}</button>`
               : `<span class="tag warn">創辦人只讀巡檢</span>`
           }
         </div>
       </div>
-
-      ${aiShiftBarHtml}
 
       ${composerHtml}
 
@@ -1700,94 +1685,9 @@ function renderSchedulingPane() {
 
   if (!canEdit) return;
 
-  // Bind AI conversational scheduling handlers (owner-only)
-  const aiShiftInput = $("ai-shift-input");
-  if (aiShiftInput) {
-    aiShiftInput.addEventListener("input", (e) => {
-      state.aiShiftPrompt = e.target.value;
-    });
-  }
-
-  $("ops-scheduling").querySelectorAll(".ai-shift-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const prompt = chip.dataset.aiShiftPrompt || "";
-      state.aiShiftPrompt = prompt;
-      if ($("ai-shift-input")) {
-        $("ai-shift-input").value = prompt;
-        $("ai-shift-input").focus();
-      }
-    });
-  });
-
-  const aiToggleBtn = $("btn-ai-shift-toggle");
-  if (aiToggleBtn) {
-    aiToggleBtn.addEventListener("click", () => {
-      state.aiShiftReplyCollapsed = !state.aiShiftReplyCollapsed;
-      renderSchedulingPane();
-    });
-  }
-
-  const aiDismissBtn = $("btn-ai-shift-dismiss");
-  if (aiDismissBtn) {
-    aiDismissBtn.addEventListener("click", () => {
-      state.aiShiftReply = null;
-      state.aiShiftReplyCollapsed = false;
-      renderSchedulingPane();
-    });
-  }
-
-  const aiGotoApprovalsBtn = $("btn-ai-shift-goto-approvals");
-  if (aiGotoApprovalsBtn) {
-    aiGotoApprovalsBtn.addEventListener("click", () => switchView("approvals"));
-  }
-
-  const aiShiftForm = $("ai-shift-form");
-  if (aiShiftForm) {
-    aiShiftForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const inputEl = $("ai-shift-input");
-      const sendBtn = $("btn-ai-shift-send");
-      const prompt = (inputEl?.value || "").trim();
-      if (!prompt || !state.activeSlug || state.aiShiftLoading) return;
-
-      state.aiShiftPrompt = prompt;
-      state.aiShiftLoading = true;
-      if (inputEl) inputEl.disabled = true;
-      if (sendBtn) {
-        sendBtn.disabled = true;
-        sendBtn.textContent = "AI 排班中…";
-      }
-
-      try {
-        const res = await api(`/api/tenants/${state.activeSlug}/agent/chat`, {
-          method: "POST",
-          body: JSON.stringify({ prompt }),
-        });
-        const approvalsCreated = Number(res.run?.approvals_created || 0);
-        state.aiShiftReply = {
-          prompt,
-          response: res.run?.final_response || "已完成更表編排處理。",
-          approvalsCreated,
-        };
-        state.aiShiftReplyCollapsed = false;
-        state.aiShiftPrompt = "";
-        state.aiShiftLoading = false;
-        await loadWorkspace(state.activeSlug);
-        showToast(
-          approvalsCreated > 0
-            ? `AI 編更已觸發風控護欄，新增 ${approvalsCreated} 項「待老闆批核」。`
-            : "AI 編更完成，已同步更新每週更表、清單與員工工時。"
-        );
-      } catch (err) {
-        state.aiShiftLoading = false;
-        if ($("ai-shift-input")) $("ai-shift-input").disabled = false;
-        if ($("btn-ai-shift-send")) {
-          $("btn-ai-shift-send").disabled = false;
-          $("btn-ai-shift-send").textContent = "AI 編更";
-        }
-        showToast(`AI 編更失敗：${err.message}`);
-      }
-    });
+  const gotoAgentBtn = $("btn-goto-agent-scheduling");
+  if (gotoAgentBtn) {
+    gotoAgentBtn.addEventListener("click", focusFrontPageAgent);
   }
 
   // Bind interactive handlers for owner
