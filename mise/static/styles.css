@@ -2778,6 +2778,60 @@ body.modal-open {
   }
 }
 
+/* ==========================================================================
+ * All Runs Keyword Search Bar
+ * ========================================================================== */
+
+.runs-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.runs-search-input {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.runs-search-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+mark.search-hit {
+  background: var(--warn-bg);
+  color: var(--ink-primary);
+  padding: 0 2px;
+  border-radius: 3px;
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  .runs-search-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .runs-search-input {
+    font-size: 16px;
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .runs-search-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .runs-search-actions .btn {
+    min-height: 40px;
+  }
+}
+
 
 
 

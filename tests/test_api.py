@@ -342,6 +342,21 @@ def test_list_all_runs_and_recent_12_cap(client):
     assert pb_only["total"] >= 1
     assert all(r["trigger_type"] == "playbook" for r in pb_only["runs"])
 
+    # 關鍵字搜尋（指令文字、繁體劇本名稱、無匹配關鍵字及搭配篩選條件）
+    kw_prompt = client.get("/api/tenants/wan-chai-bistro/runs", params={"q": "#7", "limit": 15}).json()
+    assert kw_prompt["total"] == 1
+    assert kw_prompt["query"] == "#7"
+    assert "#7" in kw_prompt["runs"][0]["user_prompt"]
+    assert kw_prompt["runs"][0]["steps"] == []
+
+    kw_playbook = client.get("/api/tenants/wan-chai-bistro/runs", params={"q": "埋數", "trigger_type": "playbook"}).json()
+    assert kw_playbook["total"] >= 1
+    assert kw_playbook["runs"][0]["playbook_name"] == "nightly_closeout_pnl"
+
+    kw_none = client.get("/api/tenants/wan-chai-bistro/runs", params={"q": "絕對不存在的關鍵字XYZ"}).json()
+    assert kw_none["total"] == 0
+    assert kw_none["runs"] == []
+
     # 跨店隔離
     assert client.get("/api/tenants/tst-hotpot/runs").status_code == 403
 

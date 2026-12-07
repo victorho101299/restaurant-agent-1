@@ -47,6 +47,8 @@ const state = {
     page: 1,
     pageSize: 15,
     filter: "all", // "all" | "playbook" | "chat"
+    query: "",
+    requestSeq: 0,
     loading: false,
   },
 };
@@ -744,6 +746,39 @@ function bindEvents() {
     });
   });
 
+  let runsSearchTimer = null;
+  const triggerRunsSearch = (immediate = false) => {
+    const val = ($("all-runs-search-input")?.value || "").trim();
+    const clearBtn = $("btn-runs-search-clear");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !val);
+    clearTimeout(runsSearchTimer);
+    if (immediate) {
+      state.allRuns.query = val;
+      loadAllRuns(1);
+    } else {
+      runsSearchTimer = setTimeout(() => {
+        if (state.allRuns.query !== val) {
+          state.allRuns.query = val;
+          loadAllRuns(1);
+        }
+      }, 260);
+    }
+  };
+  $("all-runs-search-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    triggerRunsSearch(true);
+  });
+  $("all-runs-search-input")?.addEventListener("input", () => triggerRunsSearch(false));
+  $("all-runs-search-input")?.addEventListener("search", () => triggerRunsSearch(true));
+  $("btn-runs-search-clear")?.addEventListener("click", () => {
+    const input = $("all-runs-search-input");
+    if (input) {
+      input.value = "";
+      input.focus();
+    }
+    triggerRunsSearch(true);
+  });
+
   $("agent-chat-form").addEventListener("click", (e) => {
     const chip = e.target.closest(".chip-btn");
     if (!chip) return;
@@ -1328,9 +1363,22 @@ function renderRecentRuns() {
   });
 }
 
+function highlightKeyword(text, query) {
+  const safeText = escapeHtml(text || "");
+  const q = String(query || "").trim();
+  if (!q) return safeText;
+  const escapedQuery = escapeHtml(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (!escapedQuery) return safeText;
+  return safeText.replace(new RegExp(`(${escapedQuery})`, "gi"), '<mark class="search-hit">$1</mark>');
+}
+
 async function openAllRunsView() {
   state.allRuns.filter = "all";
+  state.allRuns.query = "";
   state.allRuns.page = 1;
+  const searchInput = $("all-runs-search-input");
+  if (searchInput) searchInput.value = "";
+  $("btn-runs-search-clear")?.classList.add("hidden");
   document.querySelectorAll(".runs-filter").forEach((b) => {
     b.classList.toggle("active", b.dataset.runsFilter === "all");
   });
@@ -1339,9 +1387,10 @@ async function openAllRunsView() {
 }
 
 async function loadAllRuns(page = 1) {
-  if (!state.activeSlug || state.allRuns.loading) return;
+  if (!state.activeSlug) return;
   const targetPage = Math.max(1, Number(page) || 1);
   const pageSize = state.allRuns.pageSize || 15;
+  const reqSeq = ++state.allRuns.requestSeq;
   state.allRuns.loading = true;
   const listEl = $("all-runs-list");
   if (listEl) {
@@ -1350,21 +1399,29 @@ async function loadAllRuns(page = 1) {
   try {
     const offset = (targetPage - 1) * pageSize;
     const filter = state.allRuns.filter;
+    const query = (state.allRuns.query || "").trim();
     const qs = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
     if (filter === "playbook" || filter === "chat") qs.set("trigger_type", filter);
+    if (query) qs.set("q", query);
     const res = await api(`/api/tenants/${state.activeSlug}/runs?${qs.toString()}`);
+    if (reqSeq !== state.allRuns.requestSeq) return;
     state.allRuns.total = Number(res.total || 0);
     state.allRuns.page = targetPage;
     state.allRuns.items = res.runs || [];
     renderAllRunsView();
-    $("view-runs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    if (targetPage > 1) {
+      $("view-runs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
   } catch (err) {
+    if (reqSeq !== state.allRuns.requestSeq) return;
     if (listEl) {
       listEl.innerHTML = `<div class="runs-empty">載入失敗：${escapeHtml(err.message)}</div>`;
     }
     showToast(`無法載入執行記錄：${err.message}`);
   } finally {
-    state.allRuns.loading = false;
+    if (reqSeq === state.allRuns.requestSeq) {
+      state.allRuns.loading = false;
+    }
   }
 }
 
@@ -1374,30 +1431,46 @@ function renderAllRunsView() {
   const pageSize = state.allRuns.pageSize || 15;
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const page = Math.min(state.allRuns.page || 1, totalPages);
+  const query = (state.allRuns.query || "").trim();
+  const clearBtn = $("btn-runs-search-clear");
+  if (clearBtn) clearBtn.classList.toggle("hidden", !query);
+
   const subtitle = $("all-runs-subtitle");
   if (subtitle) {
-    subtitle.textContent = "每頁顯示 15 筆歷史執行記錄；點擊任一項目即可返回首頁查閱完整簡報。";
+    subtitle.textContent = query
+      ? `正在搜尋關鍵字「${query}」；每頁顯示 15 筆歷史執行記錄，點擊任一項目即可返回首頁查閱完整簡報。`
+      : "每頁顯示 15 筆歷史執行記錄；點擊任一項目即可返回首頁查閱完整簡報。";
   }
   const el = $("all-runs-list");
   if (!el) return;
   if (!items.length) {
-    el.innerHTML = '<div class="runs-empty">此篩選條件下暫無執行記錄。</div>';
+    el.innerHTML = query
+      ? `<div class="runs-empty">找不到包含「${escapeHtml(query)}」的執行記錄，請嘗試其他關鍵字或點擊「清除」。</div>`
+      : '<div class="runs-empty">此篩選條件下暫無執行記錄。</div>';
   } else {
     el.innerHTML = items
       .map((r) => {
         const isPlaybook = Boolean(r.playbook_name);
         const title = isPlaybook ? labelOf("playbookName", r.playbook_name) : r.user_prompt;
         const dtStr = r.created_at ? r.created_at.slice(5, 16).replace("T", " ") : "";
-        const preview = (r.final_response || "").replace(/[#*`]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+        const fullPreview = (r.final_response || "").replace(/[#*`]/g, "").replace(/\s+/g, " ").trim();
+        let preview = fullPreview.slice(0, 120);
+        if (query && fullPreview) {
+          const hitIdx = fullPreview.toLowerCase().indexOf(query.toLowerCase());
+          if (hitIdx > 50) {
+            const start = Math.max(0, hitIdx - 36);
+            preview = "…" + fullPreview.slice(start, start + 120);
+          }
+        }
         const isActive = r.id === state.selectedRunId;
         return `
         <button type="button" class="run-item all-run-card ${isActive ? "active" : ""}" data-all-run-id="${escapeHtml(r.id)}">
           <div class="run-item-top">
             <span class="run-kind ${isPlaybook ? "playbook" : "chat"}">${isPlaybook ? "劇本" : "指令"}</span>
-            <span class="run-item-title">${escapeHtml(title)}</span>
+            <span class="run-item-title">${highlightKeyword(title, query)}</span>
             <span class="run-item-time mono">${escapeHtml(dtStr)}</span>
           </div>
-          ${preview ? `<div class="all-run-preview">${escapeHtml(preview)}${preview.length >= 120 ? "…" : ""}</div>` : ""}
+          ${preview ? `<div class="all-run-preview">${highlightKeyword(preview, query)}${fullPreview.length > 120 ? "…" : ""}</div>` : ""}
           ${
             r.approvals_created > 0
               ? `<div class="run-item-meta"><span class="tag warn">送審 ${r.approvals_created} 項</span></div>`

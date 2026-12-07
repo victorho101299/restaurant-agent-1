@@ -330,6 +330,20 @@
               <button type="button" class="pill-filter runs-filter" data-runs-filter="chat">對話指令</button>
             </div>
           </div>
+          <form id="all-runs-search-form" class="runs-search-bar" role="search">
+            <input
+              id="all-runs-search-input"
+              type="search"
+              class="text-input runs-search-input"
+              placeholder="搜尋關鍵字（例如：周浩然、開市、採購單、毛利、OpenRice…）"
+              aria-label="搜尋執行記錄關鍵字"
+              autocomplete="off"
+            />
+            <div class="runs-search-actions">
+              <button type="button" id="btn-runs-search-clear" class="btn btn-secondary btn-sm hidden">清除</button>
+              <button type="submit" id="btn-runs-search-submit" class="btn btn-primary btn-sm">搜尋</button>
+            </div>
+          </form>
           <div id="all-runs-list" class="runs-list"></div>
           <div id="all-runs-pagination" class="runs-pagination hidden">
             <button type="button" id="btn-runs-prev" class="btn btn-secondary btn-sm">‹ 上一頁</button>

@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from mise.api.schemas import (
@@ -782,11 +782,13 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
         limit: int = 100,
         offset: int = 0,
         trigger_type: str | None = None,
+        q: str | None = None,
         principal: AuthPrincipal = Depends(require_user),
     ):
         assert_tenant_access(principal, slug)
         safe_limit = max(1, min(limit, 200))
         safe_offset = max(0, offset)
+        q_clean = (q or "").strip()[:200]
         with _db().session() as session:
             tenant = _get_tenant_or_404(session, slug)
             count_stmt = select(func.count()).select_from(AgentRun).where(AgentRun.tenant_id == tenant.id)
@@ -798,6 +800,24 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             if trigger_type in ("chat", "playbook"):
                 count_stmt = count_stmt.where(AgentRun.trigger_type == trigger_type)
                 list_stmt = list_stmt.where(AgentRun.trigger_type == trigger_type)
+            if q_clean:
+                q_l = q_clean.lower()
+                like_pat = f"%{q_clean}%"
+                search_clauses = [
+                    AgentRun.user_prompt.ilike(like_pat),
+                    AgentRun.final_response.ilike(like_pat),
+                    AgentRun.playbook_name.ilike(like_pat),
+                ]
+                matched_pb_ids = [
+                    pb.id
+                    for pb in PLAYBOOKS.values()
+                    if q_l in pb.name.lower() or q_l in pb.description.lower() or q_l in pb.id.lower()
+                ]
+                if matched_pb_ids:
+                    search_clauses.append(AgentRun.playbook_name.in_(matched_pb_ids))
+                search_filter = or_(*search_clauses)
+                count_stmt = count_stmt.where(search_filter)
+                list_stmt = list_stmt.where(search_filter)
 
             total = int(session.scalar(count_stmt) or 0)
             items = list(
@@ -809,6 +829,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                 "total": total,
                 "limit": safe_limit,
                 "offset": safe_offset,
+                "query": q_clean,
                 "runs": [_serialize_run(r, include_steps=(principal.role == "founder")) for r in items],
             }
 
