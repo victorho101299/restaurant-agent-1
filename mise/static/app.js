@@ -27,6 +27,8 @@ const state = {
   },
   onboardModalOpen: false,
   closingModalViaHistory: false,
+  rosterMobileDay: "",
+  rosterMobileMode: "day", // "day" | "matrix" (used on mobile <= 768px)
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1208,7 +1210,8 @@ async function decideApproval(approvalId, action) {
 function renderOperationsHub() {
   const w = state.workspace;
 
-  const invRows = (w.inventory.items || [])
+  const invItems = w.inventory.items || [];
+  const invRows = invItems
     .map((it) => {
       const pct = Math.min(100, Math.round((it.on_hand / Math.max(1, it.par_level)) * 100));
       return `
@@ -1228,7 +1231,32 @@ function renderOperationsHub() {
     })
     .join("");
 
-  const poRows = (w.purchase_orders || [])
+  const invCards = invItems
+    .map((it) => {
+      const pct = Math.min(100, Math.round((it.on_hand / Math.max(1, it.par_level)) * 100));
+      return `
+        <article class="ops-mcard ${it.below_reorder_point ? "is-alert" : ""}">
+          <div class="ops-mcard-top">
+            <div class="ops-mcard-title">
+              <strong>${escapeHtml(it.name)}</strong>
+              <span class="mono muted-text">${escapeHtml(it.sku)} · ${escapeHtml(it.supplier_name)}</span>
+            </div>
+            ${it.below_reorder_point ? `<span class="tag danger">補 ${it.suggested_reorder_qty}${escapeHtml(it.unit)}</span>` : '<span class="tag ok">充足</span>'}
+          </div>
+          <div class="stock-bar-wrap ops-mcard-bar">
+            <div class="stock-track"><div class="stock-fill ${it.below_reorder_point ? "low" : ""}" style="width:${pct}%"></div></div>
+            <span class="mono">${it.on_hand}/${it.par_level}${escapeHtml(it.unit)}</span>
+          </div>
+          <div class="ops-mcard-meta mono">
+            <span>單價 ${fmtMoney(it.unit_cost)}</span>
+            <span>保質期 ${escapeHtml(it.expires_on || "—")}</span>
+          </div>
+        </article>`;
+    })
+    .join("");
+
+  const poList = w.purchase_orders || [];
+  const poRows = poList
     .map(
       (po) => `
       <tr>
@@ -1242,6 +1270,25 @@ function renderOperationsHub() {
     )
     .join("");
 
+  const poCards = poList
+    .map(
+      (po) => `
+      <article class="ops-mcard">
+        <div class="ops-mcard-top">
+          <div class="ops-mcard-title">
+            <strong>${escapeHtml(po.supplier_name)}</strong>
+            <span class="mono muted-text">${escapeHtml(po.external_reference || po.id)}</span>
+          </div>
+          <span class="tag ok">${escapeHtml(labelOf("poStatus", po.status))}</span>
+        </div>
+        <div class="ops-mcard-meta mono">
+          <strong>${fmtMoney(po.total_cost)}</strong>
+          <span>送達 ${escapeHtml(po.expected_delivery_date || "—")} · ${escapeHtml(po.created_by)}</span>
+        </div>
+      </article>`
+    )
+    .join("");
+
   $("ops-inventory").innerHTML = `
     <div class="surface-block">
       <div class="block-head">
@@ -1251,21 +1298,24 @@ function renderOperationsHub() {
         </div>
         <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">一鍵起草叫貨單</button>
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>食材名稱</th><th>香港供應商</th><th>現存 / 安全線</th><th class="num">單價</th><th>狀態</th><th>保質期</th></tr></thead>
         <tbody>${invRows}</tbody>
       </table></div>
+      <div class="ops-mobile-cards">${invCards}</div>
     </div>
     <div class="surface-block">
       <h2 class="section-title">已提交供應商採購單（大昌行／果欄／海鮮批發）</h2>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>採購單編號</th><th>供應商</th><th class="num">採購金額</th><th>預計送達</th><th>狀態</th><th>發起人</th></tr></thead>
         <tbody>${poRows || '<tr><td colspan="6" class="muted-text">暫無已提交採購單。</td></tr>'}</tbody>
       </table></div>
+      <div class="ops-mobile-cards">${poCards || '<p class="muted-text">暫無已提交採購單。</p>'}</div>
     </div>
   `;
 
-  const menuRows = (w.menu_engineering.items || [])
+  const menuItems = w.menu_engineering.items || [];
+  const menuRows = menuItems
     .map(
       (m) => `
       <tr>
@@ -1280,9 +1330,29 @@ function renderOperationsHub() {
     )
     .join("");
 
-  const dailyRows = (w.sales_pnl.daily_breakdown || [])
-    .slice(-7)
-    .reverse()
+  const menuCards = menuItems
+    .map(
+      (m) => `
+      <article class="ops-mcard">
+        <div class="ops-mcard-top">
+          <div class="ops-mcard-title">
+            <strong>${escapeHtml(m.name)}</strong>
+            <span class="muted-text">${escapeHtml(m.category)}</span>
+          </div>
+          <span class="tag ${escapeHtml(m.quadrant)}">${escapeHtml(labelOf("quadrant", m.quadrant))}</span>
+        </div>
+        <div class="ops-mcard-grid mono">
+          <div><span class="ops-mlabel">售價</span><strong>${fmtMoney(m.price)}</strong></div>
+          <div><span class="ops-mlabel">食材率</span><strong>${m.food_cost_pct}%</strong></div>
+          <div><span class="ops-mlabel">單份毛利</span><strong>${fmtMoney(m.contribution_margin)}</strong></div>
+          <div><span class="ops-mlabel">週銷 / 週毛利</span><strong>${m.weekly_units_sold}份 · ${fmtMoneyInt(m.weekly_profit)}</strong></div>
+        </div>
+      </article>`
+    )
+    .join("");
+
+  const dailyList = (w.sales_pnl.daily_breakdown || []).slice(-7).reverse();
+  const dailyRows = dailyList
     .map(
       (d) => `
       <tr>
@@ -1298,6 +1368,28 @@ function renderOperationsHub() {
     )
     .join("");
 
+  const primeTarget = Number(w.tenant?.target_prime_cost_pct || 58);
+  const dailyCards = dailyList
+    .map(
+      (d) => `
+      <article class="ops-mcard">
+        <div class="ops-mcard-top">
+          <div class="ops-mcard-title">
+            <strong class="mono">${escapeHtml(d.date)}</strong>
+            <span class="muted-text">${escapeHtml(d.weather_note || "正常營業")}</span>
+          </div>
+          <span class="tag ${d.prime_cost_pct > primeTarget ? "warn" : "ok"}">核心 ${d.prime_cost_pct}%</span>
+        </div>
+        <div class="ops-mcard-grid mono">
+          <div><span class="ops-mlabel">營業額</span><strong>${fmtMoneyInt(d.gross_sales)}</strong></div>
+          <div><span class="ops-mlabel">人次 / 人均</span><strong>${d.covers}位 · ${fmtMoneyInt(d.avg_check)}</strong></div>
+          <div><span class="ops-mlabel">食材成本</span><strong>${d.food_cost_pct}%</strong></div>
+          <div><span class="ops-mlabel">人工成本</span><strong>${d.labor_cost_pct}%</strong></div>
+        </div>
+      </article>`
+    )
+    .join("");
+
   $("ops-analytics").innerHTML = `
     <div class="surface-block">
       <div class="block-head">
@@ -1307,10 +1399,11 @@ function renderOperationsHub() {
         </div>
         <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('nightly_closeout_pnl')">執行收市埋數覆盤</button>
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>營業日期</th><th class="num">營業額</th><th class="num">客人人次</th><th class="num">人均消費</th><th class="num">食材率</th><th class="num">人工率</th><th class="num">核心成本率</th><th>市況備註</th></tr></thead>
         <tbody>${dailyRows}</tbody>
       </table></div>
+      <div class="ops-mobile-cards">${dailyCards}</div>
     </div>
     <div class="surface-block">
       <div class="block-head">
@@ -1320,16 +1413,18 @@ function renderOperationsHub() {
         </div>
         <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('weekly_menu_engineering')">優化人氣薄利菜</button>
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>菜式名稱</th><th class="num">售價</th><th class="num">食材佔比</th><th class="num">單份毛利</th><th class="num">週銷量</th><th class="num">週貢獻毛利</th><th>矩陣分類</th></tr></thead>
         <tbody>${menuRows}</tbody>
       </table></div>
+      <div class="ops-mobile-cards">${menuCards}</div>
     </div>
   `;
 
   renderSchedulingPane();
 
-  const resRows = (w.reservations.reservations || [])
+  const resList = w.reservations.reservations || [];
+  const resRows = resList
     .map(
       (r) => `
       <tr>
@@ -1339,6 +1434,25 @@ function renderOperationsHub() {
         <td class="muted-text">${escapeHtml(r.dietary_notes || "—")}</td>
         <td><span class="tag ok">${escapeHtml(labelOf("resStatus", r.status))}</span></td>
       </tr>`
+    )
+    .join("");
+
+  const resCards = resList
+    .map(
+      (r) => `
+      <article class="ops-mcard">
+        <div class="ops-mcard-top">
+          <div class="ops-mcard-title">
+            <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+              <span class="mono" style="font-weight:600;">${escapeHtml(r.slot_time)}</span>
+              <strong>${escapeHtml(r.guest_name)}</strong>
+              ${r.vip_flag ? '<span class="tag warn">VIP</span>' : ""}
+            </div>
+            <span class="muted-text">${escapeHtml(r.dietary_notes || "無特別忌口備註")}</span>
+          </div>
+          <span class="tag ok">${r.party_size} 位 · ${escapeHtml(labelOf("resStatus", r.status))}</span>
+        </div>
+      </article>`
     )
     .join("");
 
@@ -1366,10 +1480,11 @@ function renderOperationsHub() {
           <p class="muted-text">已確認 ${w.reservations.confirmed_parties} 檯共 ${w.reservations.total_covers} 位 · 重點 VIP ${w.reservations.vip_count} 檯 · 兩輪翻檯預估入座率 ${w.reservations.estimated_turn_utilization_pct}%</p>
         </div>
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>入座時間</th><th>訂座貴賓</th><th class="num">人數</th><th>忌口 / 廂房服務備註</th><th>狀態</th></tr></thead>
         <tbody>${resRows}</tbody>
       </table></div>
+      <div class="ops-mobile-cards">${resCards || '<p class="muted-text">今晚暫無訂座記錄。</p>'}</div>
     </div>
     <div class="surface-block">
       <div class="block-head">
@@ -1619,6 +1734,120 @@ function renderSchedulingPane() {
     })
     .join("");
 
+  // 1b) Mobile cards for original comparison list
+  const shiftCardsMobile = shifts
+    .map(
+      (s) => `
+      <article class="ops-mcard ${s.status === "callout" || s.status === "open_gap" ? "is-alert" : ""}">
+        <div class="ops-mcard-top">
+          <div class="ops-mcard-title">
+            <strong>${escapeHtml(s.role)} · ${escapeHtml(s.staff_name || "待編配")}</strong>
+            <span class="mono muted-text">${escapeHtml(s.shift_date)} ${escapeHtml(s.daypart)} · ${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}（${s.hours}h）</span>
+          </div>
+          <span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span>
+        </div>
+        <div class="ops-mcard-meta">
+          <span class="muted-text">${escapeHtml(s.notes || "—")}</span>
+          <strong class="mono">${fmtMoney(s.estimated_cost)}</strong>
+        </div>
+      </article>`
+    )
+    .join("");
+
+  // 2b) Mobile Day-by-Day Weekly Agenda (default on <= 768px)
+  const validMobileDate = weekDays.some((d) => d.date === state.rosterMobileDay)
+    ? state.rosterMobileDay
+    : weekDays[0]?.date || "";
+  state.rosterMobileDay = validMobileDate;
+  const activeDayIdx = Math.max(
+    0,
+    weekDays.findIndex((d) => d.date === validMobileDate)
+  );
+  const activeDayObj = weekDays[activeDayIdx] || weekDays[0];
+  const activeDayStat = (activeDayObj && dayStats.get(activeDayObj.date)) || { count: 0, gaps: 0, cost: 0 };
+
+  const mobileDayPillsHtml = weekDays
+    .map((d) => {
+      const st = dayStats.get(d.date) || { count: 0, gaps: 0, cost: 0 };
+      const isSelected = d.date === validMobileDate;
+      return `
+        <button type="button" class="roster-day-pill ${isSelected ? "active" : ""} ${d.is_today ? "is-today" : ""}" data-mobile-day="${escapeHtml(d.date)}">
+          <span class="rdp-wk">${escapeHtml(d.weekday)}</span>
+          <span class="rdp-dt mono">${escapeHtml(d.label)}</span>
+          ${
+            st.gaps > 0
+              ? `<span class="rdp-gap">${st.gaps}缺</span>`
+              : `<span class="rdp-cnt">${st.count}更</span>`
+          }
+        </button>`;
+    })
+    .join("");
+
+  const mobileRoleGroupsHtml = activeDayObj
+    ? roles
+        .map((role) => {
+          const list = byDayRole.get(`${activeDayObj.date}::${role}`) || [];
+          const cardsHtml = list.length
+            ? list
+                .map((s) => {
+                  const isAlert = s.status === "callout" || s.status === "open_gap";
+                  const daypartClass = s.daypart === "午市" ? "lunch" : s.daypart === "全日" ? "fullday" : "dinner";
+                  return `
+                    <div class="mshift-card status-${escapeHtml(s.status)}">
+                      <div class="mshift-top">
+                        <div class="mshift-time-wrap">
+                          <span class="shift-dp ${daypartClass}">${escapeHtml(s.daypart)}</span>
+                          <span class="mono mshift-time">${escapeHtml(s.start_time)}–${escapeHtml(s.end_time)}（${s.hours}h）</span>
+                        </div>
+                        <div class="mshift-right">
+                          <span class="tag ${escapeHtml(s.status)}">${escapeHtml(labelOf("shiftStatus", s.status))}</span>
+                          ${
+                            canEdit
+                              ? `<button type="button" class="mshift-del-btn" data-delete-shift="${escapeHtml(s.shift_id)}" aria-label="刪除此班次">×</button>`
+                              : ""
+                          }
+                        </div>
+                      </div>
+                      ${
+                        canEdit
+                          ? `<label class="mshift-picker-label">
+                               <span>當值員工</span>
+                               <select class="mshift-staff-select ${isAlert ? "is-unassigned" : ""}" data-assign-shift="${escapeHtml(s.shift_id)}" aria-label="指派當值員工">
+                                 ${buildStaffOptions(s.role, s.staff_member_id || "")}
+                               </select>
+                             </label>`
+                          : `<div class="mshift-readonly">當值：<strong>${escapeHtml(s.staff_name || "待編配")}</strong></div>`
+                      }
+                      <div class="mshift-foot">
+                        <span class="muted-text">${escapeHtml(s.notes || "無額外備註")}</span>
+                        <strong class="mono">${fmtMoney(s.estimated_cost)}</strong>
+                      </div>
+                    </div>`;
+                })
+                .join("")
+            : `<div class="mshift-empty">本日此崗位暫無編更</div>`;
+
+          return `
+            <div class="mrole-group">
+              <div class="mrole-head">
+                <div>
+                  <span class="mrole-name">${escapeHtml(role)}</span>
+                  <span class="muted-text mrole-sub">${list.length} 更 · ${staff.filter((m) => m.role === role).length} 名員工</span>
+                </div>
+                ${
+                  canEdit
+                    ? `<button type="button" class="btn btn-secondary btn-sm roster-cell-add mrole-add-btn" data-add-date="${escapeHtml(activeDayObj.date)}" data-add-role="${escapeHtml(role)}">+ 排班</button>`
+                    : ""
+                }
+              </div>
+              <div class="mrole-cards">${cardsHtml}</div>
+            </div>`;
+        })
+        .join("")
+    : "";
+
+  const isMobileMatrix = state.rosterMobileMode === "matrix";
+
   $("ops-scheduling").innerHTML = `
     <!-- 原有設計（頂部保留，方便直接對比） -->
     <div class="surface-block">
@@ -1632,14 +1861,15 @@ function renderSchedulingPane() {
         </div>
         <button class="btn btn-secondary btn-sm" onclick="triggerPlaybook('morning_prep_brief')">智能生成補位建議</button>
       </div>
-      <div class="table-wrap"><table class="data-table">
+      <div class="table-wrap ops-desktop-table"><table class="data-table">
         <thead><tr><th>日期 / 餐段</th><th>崗位</th><th>更期時段</th><th>當值員工</th><th>狀態</th><th class="num">預估人工</th><th>備註</th></tr></thead>
         <tbody>${shiftRows}</tbody>
       </table></div>
+      <div class="ops-mobile-cards ops-mobile-scroll">${shiftCardsMobile || '<p class="muted-text">暫無班次資料。</p>'}</div>
     </div>
 
     <!-- 新設計：互動式 7 日每週更表（緊接原有頁面下方作對比） -->
-    <div class="surface-block weekly-roster-block">
+    <div class="surface-block weekly-roster-block ${isMobileMatrix ? "mobile-show-matrix" : ""}">
       <div class="block-head">
         <div>
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -1648,7 +1878,7 @@ function renderSchedulingPane() {
           </div>
           <p class="muted-text">週期：${escapeHtml(sched.window || "")} · 總班次 ${sched.total_shifts} 更 · 待補缺口 ${sched.open_gaps_count} 更 · 預計本週人工 ${fmtMoney(sched.projected_labor_cost_usd)}</p>
         </div>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <div class="roster-head-actions">
           ${
             canEdit
               ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-goto-agent-scheduling">返回首頁 AI 助手對話編更</button>
@@ -1660,6 +1890,41 @@ function renderSchedulingPane() {
 
       ${composerHtml}
 
+      <!-- 手機版視圖切換器（僅於 <= 768px 顯示） -->
+      <div class="roster-mobile-modebar" role="tablist" aria-label="手機更表檢視模式">
+        <button type="button" class="rmode-btn ${!isMobileMatrix ? "active" : ""}" data-roster-mode="day">按日排班（手機推薦）</button>
+        <button type="button" class="rmode-btn ${isMobileMatrix ? "active" : ""}" data-roster-mode="matrix">全週 7 日橫向表</button>
+      </div>
+
+      <!-- 手機版：按日互動排班檢視（預設於手機顯示，免橫向拖曳） -->
+      <div class="roster-mobile-agenda">
+        <div class="roster-day-pills" role="tablist" aria-label="選擇星期日期">
+          ${mobileDayPillsHtml}
+        </div>
+        ${
+          activeDayObj
+            ? `
+          <div class="roster-day-summary">
+            <button type="button" class="rday-nav-btn" id="btn-prev-mobile-day" ${activeDayIdx <= 0 ? "disabled" : ""} aria-label="前一日">‹</button>
+            <div class="rday-summary-mid">
+              <div class="rday-summary-title">
+                <strong>${escapeHtml(activeDayObj.weekday)} ${escapeHtml(activeDayObj.label)}</strong>
+                ${activeDayObj.is_today ? '<span class="roster-today-pill">今日</span>' : ""}
+              </div>
+              <div class="rday-summary-meta mono">
+                ${activeDayStat.count} 更${activeDayStat.gaps > 0 ? ` · <strong class="roster-gap-num">${activeDayStat.gaps} 缺口</strong>` : " · 齊人"} · ${fmtMoneyInt(activeDayStat.cost)}
+              </div>
+            </div>
+            <button type="button" class="rday-nav-btn" id="btn-next-mobile-day" ${activeDayIdx >= weekDays.length - 1 ? "disabled" : ""} aria-label="後一日">›</button>
+          </div>`
+            : ""
+        }
+        <div class="roster-mobile-roles">
+          ${mobileRoleGroupsHtml}
+        </div>
+      </div>
+
+      <!-- 桌面版：完整 7 日 × 崗位橫向矩陣 -->
       <div class="roster-scroll">
         <table class="weekly-roster-table">
           <thead>
@@ -1683,6 +1948,37 @@ function renderSchedulingPane() {
     </div>
   `;
 
+  // Bind mobile day-navigation & view-mode controls (available to both owners and read-only Founder)
+  $("ops-scheduling").querySelectorAll("[data-roster-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rosterMobileMode = btn.dataset.rosterMode;
+      renderSchedulingPane();
+    });
+  });
+
+  $("ops-scheduling").querySelectorAll("[data-mobile-day]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.rosterMobileDay = btn.dataset.mobileDay;
+      renderSchedulingPane();
+    });
+  });
+
+  const prevDayBtn = $("btn-prev-mobile-day");
+  if (prevDayBtn && activeDayIdx > 0) {
+    prevDayBtn.addEventListener("click", () => {
+      state.rosterMobileDay = weekDays[activeDayIdx - 1].date;
+      renderSchedulingPane();
+    });
+  }
+
+  const nextDayBtn = $("btn-next-mobile-day");
+  if (nextDayBtn && activeDayIdx < weekDays.length - 1) {
+    nextDayBtn.addEventListener("click", () => {
+      state.rosterMobileDay = weekDays[activeDayIdx + 1].date;
+      renderSchedulingPane();
+    });
+  }
+
   if (!canEdit) return;
 
   const gotoAgentBtn = $("btn-goto-agent-scheduling");
@@ -1695,8 +1991,8 @@ function renderSchedulingPane() {
   if (toggleBtn) {
     toggleBtn.addEventListener("click", () => {
       state.shiftComposer.open = !state.shiftComposer.open;
-      if (state.shiftComposer.open && !state.shiftComposer.date && weekDays[0]) {
-        state.shiftComposer.date = weekDays[0].date;
+      if (state.shiftComposer.open) {
+        state.shiftComposer.date = state.rosterMobileDay || state.shiftComposer.date || weekDays[0]?.date || "";
       }
       renderSchedulingPane();
     });
