@@ -303,3 +303,54 @@ def test_interactive_weekly_roster_owner_only(client):
     remaining_ids = {s["shift_id"] for s in del_resp.json()["scheduling"]["shifts"]}
     assert created["shift_id"] not in remaining_ids
 
+
+def test_list_all_runs_and_recent_12_cap(client):
+    """工作台近期執行記錄保留最新 12 筆，而 /runs 端點可分頁查閱全部執行記錄並嚴格遵守角色與跨店隔離。"""
+    assert (
+        _login(
+            client,
+            "lin@wanchaibistro.hk",
+            "owner-demo-pass",
+            expected_role="owner",
+            expected_tenant_slug="wan-chai-bistro",
+        ).status_code
+        == 200
+    )
+
+    # 產生超過 12 筆記錄（1 次劇本 + 13 次對話）
+    assert client.post(
+        "/api/tenants/wan-chai-bistro/agent/playbook",
+        json={"playbook_id": "nightly_closeout_pnl"},
+    ).status_code == 200
+    for i in range(13):
+        resp = client.post(
+            "/api/tenants/wan-chai-bistro/agent/chat",
+            json={"prompt": f"覆盤近7日核心成本率 #{i}"},
+        )
+        assert resp.status_code == 200
+
+    ws = client.get("/api/tenants/wan-chai-bistro/workspace").json()
+    assert len(ws["runs"]) == 12
+    assert ws["runs_total_count"] >= 14
+
+    all_runs = client.get("/api/tenants/wan-chai-bistro/runs?limit=50&offset=0").json()
+    assert all_runs["total"] == ws["runs_total_count"]
+    assert len(all_runs["runs"]) == all_runs["total"]
+    assert all(r["steps"] == [] for r in all_runs["runs"])  # 老闆介面不暴露工具調用軌跡
+
+    pb_only = client.get("/api/tenants/wan-chai-bistro/runs?trigger_type=playbook").json()
+    assert pb_only["total"] >= 1
+    assert all(r["trigger_type"] == "playbook" for r in pb_only["runs"])
+
+    # 跨店隔離
+    assert client.get("/api/tenants/tst-hotpot/runs").status_code == 403
+
+    # 創辦人查閱全部執行記錄時保留 steps
+    client.post("/api/auth/logout")
+    assert _login(client, "founder@beishan.hk", "founder-demo-pass", expected_role="founder").status_code == 200
+    founder_runs = client.get("/api/tenants/wan-chai-bistro/runs?limit=5").json()
+    assert founder_runs["total"] == ws["runs_total_count"]
+    assert len(founder_runs["runs"]) == 5
+    assert len(founder_runs["runs"][0]["steps"]) >= 1
+
+

@@ -658,6 +658,12 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                     .limit(30)
                 ).all()
             )
+            runs_total_count = int(
+                session.scalar(
+                    select(func.count()).select_from(AgentRun).where(AgentRun.tenant_id == tenant.id)
+                )
+                or 0
+            )
             runs = list(
                 session.scalars(
                     select(AgentRun)
@@ -726,6 +732,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                 ],
                 "approvals": [_serialize_approval(a) for a in approvals],
                 "runs": [_serialize_run(r, include_steps=(principal.role == "founder")) for r in runs],
+                "runs_total_count": runs_total_count,
                 "audit_logs": [
                     {
                         "id": a.id,
@@ -737,6 +744,42 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                     }
                     for a in audits
                 ],
+            }
+
+    @app.get("/api/tenants/{slug}/runs")
+    def list_tenant_runs(
+        slug: str,
+        limit: int = 100,
+        offset: int = 0,
+        trigger_type: str | None = None,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        safe_limit = max(1, min(limit, 200))
+        safe_offset = max(0, offset)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            count_stmt = select(func.count()).select_from(AgentRun).where(AgentRun.tenant_id == tenant.id)
+            list_stmt = (
+                select(AgentRun)
+                .options(selectinload(AgentRun.steps))
+                .where(AgentRun.tenant_id == tenant.id)
+            )
+            if trigger_type in ("chat", "playbook"):
+                count_stmt = count_stmt.where(AgentRun.trigger_type == trigger_type)
+                list_stmt = list_stmt.where(AgentRun.trigger_type == trigger_type)
+
+            total = int(session.scalar(count_stmt) or 0)
+            items = list(
+                session.scalars(
+                    list_stmt.order_by(AgentRun.created_at.desc()).offset(safe_offset).limit(safe_limit)
+                ).all()
+            )
+            return {
+                "total": total,
+                "limit": safe_limit,
+                "offset": safe_offset,
+                "runs": [_serialize_run(r, include_steps=(principal.role == "founder")) for r in items],
             }
 
     @app.patch("/api/tenants/{slug}/policy")

@@ -29,6 +29,13 @@ const state = {
   closingModalViaHistory: false,
   rosterMobileDay: "",
   rosterMobileMode: "day", // "day" | "matrix" (used on mobile <= 768px)
+  selectedRunOverride: null,
+  allRuns: {
+    items: [],
+    total: 0,
+    filter: "all", // "all" | "playbook" | "chat"
+    loading: false,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -542,6 +549,7 @@ async function loadWorkspace(slug) {
   state.workspace = await api(`/api/tenants/${slug}/workspace`);
   const runs = state.workspace.runs || [];
   state.selectedRunId = runs.length > 0 ? runs[0].id : null;
+  state.selectedRunOverride = null;
   renderAllOwnerViews();
 }
 
@@ -553,8 +561,9 @@ function switchView(viewName) {
   if (viewName === "founder" && state.user?.role !== "founder") return;
   hideOnboardModalDom();
   state.view = viewName;
+  const activeNavKey = viewName === "runs" ? "agent" : viewName;
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === viewName);
+    b.classList.toggle("active", b.dataset.view === activeNavKey);
   });
   document.querySelectorAll(".view-panel").forEach((p) => p.classList.add("hidden"));
   $(`view-${viewName}`).classList.remove("hidden");
@@ -700,6 +709,16 @@ function bindEvents() {
 
   $("btn-quick-morning").addEventListener("click", () => triggerPlaybook("morning_prep_brief"));
   $("btn-jump-approvals").addEventListener("click", () => switchView("approvals"));
+  $("btn-view-all-runs")?.addEventListener("click", () => openAllRunsView());
+  $("btn-runs-back-agent")?.addEventListener("click", () => switchView("agent"));
+  $("btn-load-more-runs")?.addEventListener("click", () => loadAllRuns(true));
+  document.querySelectorAll(".runs-filter").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.allRuns.filter = btn.dataset.runsFilter;
+      document.querySelectorAll(".runs-filter").forEach((b) => b.classList.toggle("active", b === btn));
+      loadAllRuns(false);
+    });
+  });
 
   document.querySelectorAll(".chip-btn").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -982,7 +1001,10 @@ function renderOwnerKpis() {
 function renderActiveRun() {
   const isFounder = state.user?.role === "founder";
   const runs = state.workspace.runs || [];
-  const run = runs.find((r) => r.id === state.selectedRunId) || runs[0];
+  const run =
+    runs.find((r) => r.id === state.selectedRunId) ||
+    (state.selectedRunOverride && state.selectedRunOverride.id === state.selectedRunId ? state.selectedRunOverride : null) ||
+    runs[0];
   const headingEl = $("briefing-heading");
   const actionsEl = $("active-run-actions");
   const traceEl = $("active-run-trace");
@@ -1067,7 +1089,12 @@ function renderActiveRun() {
 
 function renderRecentRuns() {
   const runs = state.workspace.runs || [];
-  $("runs-count-label").textContent = `${runs.length} 筆`;
+  const totalCount = Number(state.workspace.runs_total_count ?? runs.length);
+  $("runs-count-label").textContent = `${totalCount} 筆`;
+  const viewAllBtn = $("btn-view-all-runs");
+  if (viewAllBtn) {
+    viewAllBtn.textContent = totalCount > 12 ? `查看全部執行記錄（共 ${totalCount} 筆）→` : "查看全部執行記錄 →";
+  }
   const el = $("recent-runs-list");
   if (!runs.length) {
     el.innerHTML = '<div class="runs-empty">本餐廳暫無執行記錄，運行劇本或指令後將記錄於此。</div>';
@@ -1075,7 +1102,7 @@ function renderRecentRuns() {
   }
   const activeId = state.selectedRunId || runs[0].id;
   el.innerHTML = runs
-    .slice(0, 8)
+    .slice(0, 12)
     .map((r) => {
       const isPlaybook = Boolean(r.playbook_name);
       const title = isPlaybook ? labelOf("playbookName", r.playbook_name) : r.user_prompt;
@@ -1100,6 +1127,7 @@ function renderRecentRuns() {
   el.querySelectorAll(".run-item").forEach((item) => {
     item.addEventListener("click", () => {
       state.selectedRunId = item.dataset.runId;
+      state.selectedRunOverride = null;
       renderActiveRun();
       renderRecentRuns();
       if (window.innerWidth <= 1080) {
@@ -1107,6 +1135,106 @@ function renderRecentRuns() {
       }
     });
   });
+}
+
+async function openAllRunsView() {
+  state.allRuns.filter = "all";
+  document.querySelectorAll(".runs-filter").forEach((b) => {
+    b.classList.toggle("active", b.dataset.runsFilter === "all");
+  });
+  switchView("runs");
+  await loadAllRuns(false);
+}
+
+async function loadAllRuns(append = false) {
+  if (!state.activeSlug || state.allRuns.loading) return;
+  state.allRuns.loading = true;
+  const listEl = $("all-runs-list");
+  const moreBtn = $("btn-load-more-runs");
+  if (!append && listEl) {
+    listEl.innerHTML = '<div class="runs-empty">正在載入全部執行記錄…</div>';
+  }
+  if (moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = "載入中…";
+  }
+  try {
+    const offset = append ? state.allRuns.items.length : 0;
+    const filter = state.allRuns.filter;
+    const qs = new URLSearchParams({ limit: "50", offset: String(offset) });
+    if (filter === "playbook" || filter === "chat") qs.set("trigger_type", filter);
+    const res = await api(`/api/tenants/${state.activeSlug}/runs?${qs.toString()}`);
+    state.allRuns.total = Number(res.total || 0);
+    state.allRuns.items = append ? state.allRuns.items.concat(res.runs || []) : res.runs || [];
+    renderAllRunsView();
+  } catch (err) {
+    if (listEl && !append) {
+      listEl.innerHTML = `<div class="runs-empty">載入失敗：${escapeHtml(err.message)}</div>`;
+    }
+    showToast(`無法載入執行記錄：${err.message}`);
+  } finally {
+    state.allRuns.loading = false;
+    if (moreBtn) {
+      moreBtn.disabled = false;
+      moreBtn.textContent = "載入更多執行記錄";
+    }
+  }
+}
+
+function renderAllRunsView() {
+  const items = state.allRuns.items || [];
+  const total = state.allRuns.total || 0;
+  const subtitle = $("all-runs-subtitle");
+  if (subtitle) {
+    subtitle.textContent = `共 ${total} 筆歷史執行記錄（現正顯示 ${items.length} 筆）；點擊任一項目即可返回首頁查閱完整簡報。`;
+  }
+  const el = $("all-runs-list");
+  if (!el) return;
+  if (!items.length) {
+    el.innerHTML = '<div class="runs-empty">此篩選條件下暫無執行記錄。</div>';
+  } else {
+    el.innerHTML = items
+      .map((r) => {
+        const isPlaybook = Boolean(r.playbook_name);
+        const title = isPlaybook ? labelOf("playbookName", r.playbook_name) : r.user_prompt;
+        const dtStr = r.created_at ? r.created_at.slice(5, 16).replace("T", " ") : "";
+        const preview = (r.final_response || "").replace(/[#*`]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+        const isActive = r.id === state.selectedRunId;
+        return `
+        <button type="button" class="run-item all-run-card ${isActive ? "active" : ""}" data-all-run-id="${escapeHtml(r.id)}">
+          <div class="run-item-top">
+            <span class="run-kind ${isPlaybook ? "playbook" : "chat"}">${isPlaybook ? "劇本" : "指令"}</span>
+            <span class="run-item-title">${escapeHtml(title)}</span>
+            <span class="run-item-time mono">${escapeHtml(dtStr)}</span>
+          </div>
+          ${preview ? `<div class="all-run-preview">${escapeHtml(preview)}${preview.length >= 120 ? "…" : ""}</div>` : ""}
+          ${
+            r.approvals_created > 0
+              ? `<div class="run-item-meta"><span class="tag warn">送審 ${r.approvals_created} 項</span></div>`
+              : ""
+          }
+        </button>`;
+      })
+      .join("");
+
+    el.querySelectorAll("[data-all-run-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const chosen = items.find((x) => x.id === btn.dataset.allRunId);
+        if (!chosen) return;
+        state.selectedRunId = chosen.id;
+        state.selectedRunOverride = chosen;
+        switchView("agent");
+        renderActiveRun();
+        renderRecentRuns();
+        $("active-run-container")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+  }
+
+  const moreWrap = $("all-runs-more-wrap");
+  if (moreWrap) {
+    moreWrap.classList.toggle("hidden", items.length >= total);
+  }
 }
 
 function renderApprovals() {

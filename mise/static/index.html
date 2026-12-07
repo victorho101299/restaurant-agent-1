@@ -305,8 +305,36 @@
                 </div>
               </summary>
               <div id="recent-runs-list" class="runs-list collapsible-body"></div>
+              <div class="runs-panel-footer">
+                <span class="muted-text" style="font-size:11.5px;">顯示最新 12 筆</span>
+                <button type="button" id="btn-view-all-runs" class="text-link">查看全部執行記錄 →</button>
+              </div>
             </details>
           </aside>
+        </div>
+      </section>
+
+      <!-- 視圖 1b：全部執行記錄 -->
+      <section id="view-runs" class="view-panel hidden">
+        <div class="surface-block">
+          <div class="block-head">
+            <div>
+              <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:4px;">
+                <button type="button" id="btn-runs-back-agent" class="btn btn-secondary btn-sm">← 返回智能體與劇本</button>
+                <h2 class="section-title">全部執行記錄</h2>
+              </div>
+              <p id="all-runs-subtitle" class="muted-text">查閱本餐廳所有定時劇本與對話指令的歷史簡報；點擊任一項目即可於首頁開啟完整簡報。</p>
+            </div>
+            <div class="filter-pills">
+              <button type="button" class="pill-filter runs-filter active" data-runs-filter="all">全部</button>
+              <button type="button" class="pill-filter runs-filter" data-runs-filter="playbook">定時劇本</button>
+              <button type="button" class="pill-filter runs-filter" data-runs-filter="chat">對話指令</button>
+            </div>
+          </div>
+          <div id="all-runs-list" class="runs-list"></div>
+          <div id="all-runs-more-wrap" class="runs-more-wrap hidden">
+            <button type="button" id="btn-load-more-runs" class="btn btn-secondary btn-sm">載入更多執行記錄</button>
+          </div>
         </div>
       </section>
 

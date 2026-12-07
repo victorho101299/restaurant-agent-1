@@ -1620,6 +1620,37 @@ body.modal-open {
   color: var(--ink-secondary);
 }
 
+.runs-panel-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+}
+
+.all-run-card {
+  padding: 12px 14px;
+}
+
+.all-run-preview {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.runs-more-wrap {
+  display: flex;
+  justify-content: center;
+  padding-top: 4px;
+}
+
 /* ==========================================================================
  * Weekly Interactive Roster Grid (新設計對比 · 7 日每週互動更表)
  * ========================================================================== */
