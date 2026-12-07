@@ -1504,9 +1504,20 @@ body.modal-open {
   max-height: 360px;
   overflow-y: auto;
   overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
   width: 100%;
   min-width: 0;
   max-width: 100%;
+}
+
+@media (max-width: 768px) {
+  .collapsible-body {
+    max-height: none;
+    overflow-y: visible;
+    overscroll-behavior-y: auto;
+  }
 }
 
 .runs-list {
@@ -1526,6 +1537,7 @@ body.modal-open {
 
 .run-item {
   appearance: none;
+  flex-shrink: 0;
   width: 100%;
   min-width: 0;
   max-width: 100%;
@@ -1540,6 +1552,7 @@ body.modal-open {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  touch-action: pan-y;
   transition: border-color 140ms ease, background 140ms ease;
 }
 

@@ -1102,6 +1102,9 @@ function renderRecentRuns() {
       state.selectedRunId = item.dataset.runId;
       renderActiveRun();
       renderRecentRuns();
+      if (window.innerWidth <= 1080) {
+        $("active-run-container")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     });
   });
 }
