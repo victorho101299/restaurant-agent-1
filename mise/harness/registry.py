@@ -6,6 +6,22 @@ from typing import Any, Callable
 from mise.domain import analytics, guests, inventory, scheduling
 
 
+_GEMINI_UNSUPPORTED_SCHEMA_KEYS = frozenset({"default", "additionalProperties", "$schema", "title"})
+
+
+def _strip_gemini_unsupported_keys(schema: Any) -> Any:
+    """Recursively remove JSON Schema keys rejected by Gemini v1beta functionDeclarations."""
+    if isinstance(schema, dict):
+        return {
+            k: _strip_gemini_unsupported_keys(v)
+            for k, v in schema.items()
+            if k not in _GEMINI_UNSUPPORTED_SCHEMA_KEYS
+        }
+    if isinstance(schema, list):
+        return [_strip_gemini_unsupported_keys(item) for item in schema]
+    return schema
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str
@@ -14,6 +30,21 @@ class ToolSpec:
     risk_level: str  # read | low_write | high_impact
     parameters: dict[str, Any]
     handler: Callable[..., dict[str, Any]]
+
+    def sanitize_arguments(self, raw_args: dict[str, Any] | None) -> dict[str, Any]:
+        """Drop unexpected keys emitted by real LLMs and normalize blank optional IDs."""
+        if not isinstance(raw_args, dict):
+            return {}
+        allowed = set((self.parameters.get("properties") or {}).keys())
+        cleaned: dict[str, Any] = {}
+        for k, v in raw_args.items():
+            if allowed and k not in allowed:
+                continue
+            if k in ("staff_member_id", "staff_name") and isinstance(v, str) and not v.strip():
+                cleaned[k] = None
+            else:
+                cleaned[k] = v
+        return cleaned
 
     def to_openai_schema(self) -> dict[str, Any]:
         return {
@@ -36,7 +67,7 @@ class ToolSpec:
         return {
             "name": self.name,
             "description": self.description,
-            "parameters": self.parameters,
+            "parameters": _strip_gemini_unsupported_keys(self.parameters),
         }
 
 
@@ -218,8 +249,10 @@ def build_default_registry() -> ToolRegistry:
             name="get_shift_schedule",
             domain="scheduling",
             description=(
-                "Inspect upcoming staff shifts, open gaps or callouts, projected labor spend, "
-                "staff nearing overtime, and ranked eligible candidates for each open shift."
+                "Inspect the restaurant's real active staff roster (id, name, role, hourly_rate, current weekly hours, max_weekly_hours), "
+                "upcoming 7-day calendar (week_days with ISO dates and Chinese weekdays), all existing shifts (with shift_id), "
+                "open gaps or callouts, projected labor spend, and ranked eligible candidates. "
+                "ALWAYS call this first before scheduling, reassigning, or removing shifts."
             ),
             risk_level="read",
             parameters={
@@ -231,21 +264,46 @@ def build_default_registry() -> ToolRegistry:
             handler=_wrap_no_connectors(scheduling.get_shift_schedule),
         ),
         ToolSpec(
+            name="add_staff_member",
+            domain="scheduling",
+            description=(
+                "Register a new real employee on this restaurant's active staff roster so they can be assigned to shifts "
+                "(both manually and via AI scheduling). Subject to advisory-mode approval guardrail."
+            ),
+            risk_level="low_write",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string", "description": "Employee full name or display name."},
+                    "role": {
+                        "type": "string",
+                        "description": "Job role (e.g. 樓面侍應, 炒鍋師傅, 大廚 / 總廚, 水吧 / 調酒師, or any custom role like 店長, 收銀員, 洗碗).",
+                    },
+                    "hourly_rate": {"type": "number", "description": "Hourly wage in HKD (e.g. 75)."},
+                    "max_weekly_hours": {"type": "number", "description": "Weekly regular hour cap (default 40)."},
+                    "phone": {"type": "string", "description": "WhatsApp or mobile phone number (e.g. +852-9123-4567)."},
+                },
+                "required": ["name", "role"],
+            },
+            handler=_wrap_with_actor(scheduling.create_staff_member),
+        ),
+        ToolSpec(
             name="assign_shift_coverage",
             domain="scheduling",
             description=(
-                "Assign an eligible staff member to cover an open shift or callout and notify them via SMS. "
-                "Requires owner approval if overtime is triggered."
+                "Assign a staff member (by staff_member_id or staff_name) to cover an existing open shift or callout "
+                "and notify them via WhatsApp/SMS. Requires owner approval if overtime (>40h) is triggered or in advisory mode."
             ),
             risk_level="high_impact",
             parameters={
                 "type": "object",
                 "properties": {
                     "shift_id": {"type": "string", "description": "Shift ID from get_shift_schedule."},
-                    "staff_member_id": {"type": "string", "description": "Eligible staff member ID."},
+                    "staff_member_id": {"type": "string", "description": "Staff member ID from get_shift_schedule."},
+                    "staff_name": {"type": "string", "description": "Staff member name (if staff_member_id is not known)."},
                     "notes": {"type": "string", "description": "Optional note for shift assignment."},
                 },
-                "required": ["shift_id", "staff_member_id"],
+                "required": ["shift_id"],
             },
             handler=_wrap_full(scheduling.assign_shift_coverage),
         ),
@@ -253,9 +311,9 @@ def build_default_registry() -> ToolRegistry:
             name="schedule_staff_shift",
             domain="scheduling",
             description=(
-                "Create a new staff shift on the weekly roster (assigning a specific staff member by ID or name, "
+                "Create a new staff shift on the weekly roster (assigning a specific real employee by staff_member_id or staff_name, "
                 "or creating an open shift if omitted) and notify assigned staff via WhatsApp. "
-                "Subject to advisory-mode and overtime (1.5x OT) approval guardrails."
+                "Subject to advisory-mode and overtime (1.5x OT >40h) approval guardrails."
             ),
             risk_level="high_impact",
             parameters={
@@ -265,17 +323,19 @@ def build_default_registry() -> ToolRegistry:
                     "daypart": {
                         "type": "string",
                         "enum": ["午市", "晚市", "全日"],
-                        "default": "晚市",
-                        "description": "Service daypart: 午市, 晚市, or 全日 (default 晚市).",
+                        "description": "Service daypart: 午市 (lunch), 晚市 (dinner), or 全日 (full day). Default 晚市.",
                     },
-                    "role": {"type": "string", "description": "Staff role e.g. 樓面侍應, 炒鍋師傅, 大廚 / 總廚, 水吧 / 調酒師."},
-                    "start_time": {"type": "string", "default": "16:30", "description": "Shift start time HH:MM (default 16:30)."},
-                    "end_time": {"type": "string", "default": "23:00", "description": "Shift end time HH:MM (default 23:00)."},
+                    "role": {
+                        "type": "string",
+                        "description": "Staff role (e.g. 樓面侍應, 炒鍋師傅, 大廚 / 總廚, 水吧 / 調酒師, or any custom restaurant role).",
+                    },
+                    "start_time": {"type": "string", "description": "Shift start time HH:MM (e.g. 11:00 or 16:30)."},
+                    "end_time": {"type": "string", "description": "Shift end time HH:MM (e.g. 15:00 or 23:00)."},
                     "staff_member_id": {"type": "string", "description": "Optional staff member ID from get_shift_schedule."},
-                    "staff_name": {"type": "string", "description": "Optional staff member name (exact or fuzzy match)."},
+                    "staff_name": {"type": "string", "description": "Optional staff member name (exact or partial match)."},
                     "notes": {"type": "string", "description": "Optional scheduling note."},
                 },
-                "required": ["shift_date", "role"],
+                "required": ["shift_date"],
             },
             handler=_wrap_full(scheduling.schedule_shift_via_agent),
         ),

@@ -2666,6 +2666,118 @@ body.modal-open {
   }
 }
 
+/* ==========================================================================
+ * Inline Guardrail Override Permission Banner & Real Employee Management UI
+ * ========================================================================== */
+
+.override-banner-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.override-card {
+  border-radius: var(--radius-md);
+  padding: 14px 16px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.override-card.is-pending {
+  border-left: 4px solid var(--warn);
+  background: color-mix(in srgb, var(--warn-bg) 55%, var(--bg-surface));
+}
+
+.override-card.is-executed {
+  border-left: 4px solid var(--ok);
+  background: color-mix(in srgb, var(--ok-bg) 45%, var(--bg-surface));
+}
+
+.override-card.is-rejected {
+  border-left: 4px solid var(--danger);
+  opacity: 0.85;
+}
+
+.override-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.override-card-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.override-card-reason {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  line-height: 1.5;
+}
+
+.override-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.staff-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.staff-editor-form {
+  margin-bottom: 12px;
+}
+
+.staff-card-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.staff-act-btn {
+  font-size: 12px;
+  padding: 2px 4px;
+}
+
+.danger-link {
+  color: var(--danger);
+}
+
+@media (max-width: 768px) {
+  .override-card-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .override-card-actions .btn {
+    min-height: 44px;
+    justify-content: center;
+  }
+}
+
 
 
 

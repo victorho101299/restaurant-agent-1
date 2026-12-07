@@ -76,3 +76,20 @@ class ShiftCreateRequest(BaseModel):
 class ShiftUpdateRequest(BaseModel):
     staff_member_id: str | None = None
     notes: str | None = Field(default=None, max_length=300)
+
+
+class StaffCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    role: str = Field(..., min_length=1, max_length=48)
+    hourly_rate: float = Field(default=75.0, gt=0.0, le=2000.0)
+    max_weekly_hours: float = Field(default=40.0, gt=0.0, le=100.0)
+    phone: str = Field(default="", max_length=32)
+
+
+class StaffUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    role: str | None = Field(default=None, min_length=1, max_length=48)
+    hourly_rate: float | None = Field(default=None, gt=0.0, le=2000.0)
+    max_weekly_hours: float | None = Field(default=None, gt=0.0, le=100.0)
+    phone: str | None = Field(default=None, max_length=32)
+    active: bool | None = None

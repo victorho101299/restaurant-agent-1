@@ -25,6 +25,7 @@ class Settings(BaseSettings):
 
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
+    openai_base_url: str = "https://api.openai.com/v1/chat/completions"
 
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-2.5-flash"
@@ -48,6 +49,30 @@ class Settings(BaseSettings):
     mise_default_owner_password: str = "owner-demo-pass"
     mise_session_ttl_hours: int = 24 * 7
     mise_show_demo_accounts: bool = True
+
+    def configured_providers(self) -> list[str]:
+        configured: list[str] = []
+        if self.anthropic_api_key:
+            configured.append("anthropic")
+        if self.openai_api_key:
+            configured.append("openai")
+        if self.gemini_api_key:
+            configured.append("gemini")
+        if self.deepseek_api_key:
+            configured.append("deepseek")
+        if self.dashscope_api_key:
+            configured.append("qwen")
+        return configured
+
+    def model_catalog(self) -> dict[str, str]:
+        return {
+            "anthropic": self.anthropic_model,
+            "openai": self.openai_model,
+            "gemini": self.gemini_model,
+            "deepseek": self.deepseek_model,
+            "qwen": self.qwen_model,
+            "demo": "beishan-hk-sim-v1",
+        }
 
     def resolve_provider(self, override: str | None = None) -> str:
         choice = (override or self.mise_llm_provider or "auto").lower()

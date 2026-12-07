@@ -101,10 +101,38 @@ class PolicyEngine:
                 summary=summary,
             )
 
+        if tool_name == "add_staff_member":
+            s_name = str(args.get("name", "")).strip() or "新員工"
+            s_role = str(args.get("role", "")).strip() or "樓面侍應"
+            rate = float(args.get("hourly_rate", 75.0))
+            max_h = float(args.get("max_weekly_hours", 40.0))
+            title = f"新增餐廳員工：{s_name}（{s_role}）"
+            summary = f"加入員工「{s_name}」，崗位「{s_role}」，時薪 HK${rate:,.2f}/h，每週工時上限 {max_h}h。"
+            if mode == "advisory":
+                return PolicyDecision(
+                    decision="require_approval",
+                    reason="現時餐廳處於「顧問模式」，新增員工名單須老闆確認。",
+                    title=title,
+                    summary=summary,
+                )
+            return PolicyDecision(
+                decision="allow",
+                reason="新增員工屬常規人事設定，於副駕駛／限額託管模式下自動寫入員工名單。",
+                title=title,
+                summary=summary,
+            )
+
         if tool_name == "assign_shift_coverage":
             shift_id = str(args.get("shift_id", ""))
-            staff_id = str(args.get("staff_member_id", ""))
-            info = scheduling.evaluate_shift_coverage(db, tenant, shift_id, staff_id)
+            staff_id = args.get("staff_member_id")
+            staff_name = args.get("staff_name")
+            info = scheduling.evaluate_shift_coverage(
+                db,
+                tenant,
+                shift_id,
+                staff_member_id=str(staff_id) if staff_id else None,
+                staff_name=str(staff_name) if staff_name else None,
+            )
             shift = info["shift"]
             member = info["member"]
             ot = info["overtime_hours"]
@@ -142,7 +170,7 @@ class PolicyEngine:
         if tool_name == "schedule_staff_shift":
             shift_date = str(args.get("shift_date", ""))
             daypart = str(args.get("daypart") or "晚市")
-            role = str(args.get("role") or "樓面侍應")
+            role = str(args.get("role") or "")
             start_time = str(args.get("start_time") or "16:30")
             end_time = str(args.get("end_time") or "23:00")
             staff_id = args.get("staff_member_id")
@@ -162,17 +190,21 @@ class PolicyEngine:
             member = info["member"]
             ot = info["overtime_hours"]
             cost = info["estimated_cost"]
+            norm_daypart = info["daypart"]
+            norm_role = info["role"]
+            norm_start = info["start_time"]
+            norm_end = info["end_time"]
             staff_label = member.name if member is not None else "待補空缺"
-            title = f"新增排班（{staff_label}）：{info['shift_date']} {daypart} {role}"
+            title = f"新增排班（{staff_label}）：{info['shift_date']} {norm_daypart} {norm_role}"
             if member is not None:
                 summary = (
-                    f"更期 {start_time}-{end_time}（{info['hours']}h），指派 {member.name}。"
+                    f"更期 {norm_start}-{norm_end}（{info['hours']}h），指派 {member.name}。"
                     f"編更後本週累計工時 {info['projected_weekly_hours']}h"
                     f"（觸發加班 OT {ot}h，預估本更人工 HK${cost:,.2f}）。"
                 )
             else:
                 summary = (
-                    f"更期 {start_time}-{end_time}（{info['hours']}h），暫設為待補空缺"
+                    f"更期 {norm_start}-{norm_end}（{info['hours']}h），暫設為待補空缺"
                     f"（預估本更人工 HK${cost:,.2f}）。"
                 )
 
@@ -371,16 +403,31 @@ def create_or_reuse_approval(
     decision: PolicyDecision,
     args: dict[str, Any],
 ) -> tuple[ApprovalRequest, bool]:
-    """建立人工審批單，同日相同參數按冪等鍵自動去重。"""
-    idem_key = compute_idempotency_key(tenant.id, tool_name, args)
-    existing = db.scalar(
+    """建立人工審批單：若同日已有待批核（pending）的相同操作則直接復用；若先前已執行或駁回則建立新覆寫審批單。"""
+    base_key = compute_idempotency_key(tenant.id, tool_name, args)
+    existing_pending = db.scalar(
         select(ApprovalRequest).where(
             ApprovalRequest.tenant_id == tenant.id,
-            ApprovalRequest.idempotency_key == idem_key,
+            ApprovalRequest.status == "pending",
+            ApprovalRequest.idempotency_key.like(f"{base_key}%"),
         )
     )
-    if existing is not None:
-        return existing, False
+    if existing_pending is not None:
+        return existing_pending, False
+
+    idem_key = base_key
+    suffix = 2
+    while (
+        db.scalar(
+            select(ApprovalRequest.id).where(
+                ApprovalRequest.tenant_id == tenant.id,
+                ApprovalRequest.idempotency_key == idem_key,
+            )
+        )
+        is not None
+    ):
+        idem_key = f"{base_key}:{suffix}"
+        suffix += 1
 
     req = ApprovalRequest(
         tenant_id=tenant.id,
@@ -430,7 +477,8 @@ def approve_and_execute(
         raise ValueError(f"Tool '{req.tool_name}' is no longer registered.")
 
     actor = f"老闆:{decided_by}"
-    result = tool.handler(db=db, tenant=tenant, connectors=connectors, actor=actor, **req.arguments_json)
+    safe_args = tool.sanitize_arguments(req.arguments_json) if hasattr(tool, "sanitize_arguments") else (req.arguments_json or {})
+    result = tool.handler(db=db, tenant=tenant, connectors=connectors, actor=actor, **safe_args)
 
     req.status = "executed"
     req.decision_by = decided_by

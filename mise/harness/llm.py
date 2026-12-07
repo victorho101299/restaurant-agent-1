@@ -17,6 +17,7 @@ class ToolCallRequest:
     id: str
     name: str
     arguments: dict[str, Any]
+    thought_signature: str | None = None
 
 
 @dataclass
@@ -54,6 +55,18 @@ def _estimate_cost_hkd(provider: str, in_tok: int, out_tok: int) -> float:
     }
     in_rate, out_rate = rates.get(provider, (3.2, 9.6))
     return round((in_tok / 1_000_000) * in_rate + (out_tok / 1_000_000) * out_rate, 6)
+
+
+def _safe_parse_json_args(raw_args: Any) -> dict[str, Any]:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return {}
+    try:
+        parsed = json.loads(raw_args)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
 
 
 class OpenAICompatibleAdapter:
@@ -105,17 +118,21 @@ class OpenAICompatibleAdapter:
             else:
                 oai_messages.append({"role": msg["role"], "content": str(msg.get("content", ""))})
 
+        body: dict[str, Any] = {
+            "model": self.model_name,
+            "messages": oai_messages,
+            "tools": registry.openai_tools(),
+            "tool_choice": "auto",
+        }
+        model_l = self.model_name.lower()
+        if not any(model_l.startswith(pfx) for pfx in ("o1", "o3", "o4")):
+            body["temperature"] = 0.2
+
         with httpx.Client(timeout=45.0) as client:
             resp = client.post(
                 self.base_url,
                 headers={"Authorization": f"Bearer {self.api_key}"},
-                json={
-                    "model": self.model_name,
-                    "messages": oai_messages,
-                    "tools": registry.openai_tools(),
-                    "tool_choice": "auto",
-                    "temperature": 0.2,
-                },
+                json=body,
             )
             resp.raise_for_status()
             data = resp.json()
@@ -123,8 +140,7 @@ class OpenAICompatibleAdapter:
         choice = data["choices"][0]["message"]
         calls = []
         for tc in choice.get("tool_calls") or []:
-            raw_args = tc["function"].get("arguments") or "{}"
-            parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            parsed_args = _safe_parse_json_args(tc["function"].get("arguments"))
             calls.append(ToolCallRequest(id=tc["id"], name=tc["function"]["name"], arguments=parsed_args))
 
         usage = data.get("usage") or {}
@@ -153,18 +169,22 @@ class AnthropicAdapter:
         anth_messages: list[dict[str, Any]] = []
         for msg in messages:
             if msg["role"] == "tool":
-                anth_messages.append(
-                    {
-                        "role": "user",
-                        "content": [
-                            {
-                                "type": "tool_result",
-                                "tool_use_id": msg["tool_call_id"],
-                                "content": json.dumps(msg["content"], ensure_ascii=False),
-                            }
-                        ],
-                    }
-                )
+                tool_block = {
+                    "type": "tool_result",
+                    "tool_use_id": msg["tool_call_id"],
+                    "content": json.dumps(msg["content"], ensure_ascii=False),
+                }
+                # Anthropic requires all tool_result blocks from a parallel turn inside ONE user message
+                if (
+                    anth_messages
+                    and anth_messages[-1]["role"] == "user"
+                    and isinstance(anth_messages[-1]["content"], list)
+                    and anth_messages[-1]["content"]
+                    and anth_messages[-1]["content"][0].get("type") == "tool_result"
+                ):
+                    anth_messages[-1]["content"].append(tool_block)
+                else:
+                    anth_messages.append({"role": "user", "content": [tool_block]})
             elif msg["role"] == "assistant" and msg.get("tool_calls"):
                 blocks: list[dict[str, Any]] = []
                 if msg.get("content"):
@@ -235,25 +255,33 @@ class GeminiAdapter:
         contents: list[dict[str, Any]] = []
         for msg in messages:
             if msg["role"] == "tool":
-                contents.append(
-                    {
-                        "role": "user",
-                        "parts": [
-                            {
-                                "functionResponse": {
-                                    "name": msg["tool_name"],
-                                    "response": {"result": msg["content"]},
-                                }
-                            }
-                        ],
+                fn_resp_part = {
+                    "functionResponse": {
+                        "name": msg["tool_name"],
+                        "response": {"result": msg["content"]},
                     }
-                )
+                }
+                # Gemini requires all functionResponse parts for a parallel turn in ONE user turn
+                if (
+                    contents
+                    and contents[-1]["role"] == "user"
+                    and contents[-1]["parts"]
+                    and "functionResponse" in contents[-1]["parts"][0]
+                ):
+                    contents[-1]["parts"].append(fn_resp_part)
+                else:
+                    contents.append({"role": "user", "parts": [fn_resp_part]})
             elif msg["role"] == "assistant" and msg.get("tool_calls"):
                 parts: list[dict[str, Any]] = []
                 if msg.get("content"):
                     parts.append({"text": msg["content"]})
                 for tc in msg["tool_calls"]:
-                    parts.append({"functionCall": {"name": tc["name"], "args": tc["arguments"]}})
+                    fc_part: dict[str, Any] = {
+                        "functionCall": {"name": tc["name"], "args": tc["arguments"]}
+                    }
+                    if tc.get("thought_signature"):
+                        fc_part["thoughtSignature"] = tc["thought_signature"]
+                    parts.append(fc_part)
                 contents.append({"role": "model", "parts": parts})
             else:
                 role = "model" if msg["role"] == "assistant" else "user"
@@ -278,6 +306,8 @@ class GeminiAdapter:
         text_parts: list[str] = []
         calls: list[ToolCallRequest] = []
         for p in parts:
+            if p.get("thought"):
+                continue
             if "text" in p:
                 text_parts.append(p["text"])
             elif "functionCall" in p:
@@ -287,6 +317,7 @@ class GeminiAdapter:
                         id=f"gem_{uuid.uuid4().hex[:8]}",
                         name=fc["name"],
                         arguments=fc.get("args") or {},
+                        thought_signature=p.get("thoughtSignature"),
                     )
                 )
 
@@ -414,9 +445,14 @@ def _parse_daypart_and_times(prompt: str) -> tuple[str, str | None, str, str, bo
     return explicit_daypart or "晚市", explicit_daypart, start_t, end_t, explicit_time
 
 
-def _parse_shift_role(prompt: str) -> str | None:
-    """解析崗位名稱。"""
+def _parse_shift_role(prompt: str, known_roles: list[str] | None = None) -> str | None:
+    """解析崗位名稱（優先匹配該餐廳自訂崗位，其次匹配香港餐飲常見崗位）。"""
     prompt_l = prompt.lower()
+    if known_roles:
+        # 優先匹配較長的餐廳真實崗位名稱（如「壽司師傅」「收銀員」「洗碗」「Barista」）
+        for role in sorted({r.strip() for r in known_roles if r and r.strip()}, key=len, reverse=True):
+            if role.lower() in prompt_l:
+                return role
     if any(k in prompt_l for k in ("大廚", "總廚", "主廚", "大厨", "总厨", "主厨", "head chef", "sous chef", "chef")):
         return "大廚 / 總廚"
     if any(k in prompt_l for k in ("炒鍋", "師傅", "廚師", "炒锅", "师傅", "厨师", "廚房", "厨房", "line cook", "wok", "cook")):
@@ -431,15 +467,47 @@ def _parse_shift_role(prompt: str) -> str | None:
 
 
 def _match_staff_in_prompt(prompt: str, staff_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """依出現位置排序匹配提示詞中的餐廳員工。"""
+    """依出現位置排序匹配提示詞中的真實餐廳員工（支援全名、英文名不分大小寫及部分姓名）。"""
+    prompt_l = prompt.lower()
     found: list[tuple[int, dict[str, Any]]] = []
+    matched_ids: set[str] = set()
+
+    # 1) 完整姓名匹配（不分大小寫）
     for member in staff_list:
-        name = str(member.get("name") or "")
+        name = str(member.get("name") or "").strip()
         if not name:
             continue
-        idx = prompt.find(name)
+        idx = prompt_l.find(name.lower())
         if idx >= 0:
             found.append((idx, member))
+            matched_ids.add(str(member.get("id") or name))
+
+    # 2) 若尚未匹配，支援英文名 token（如 "Alex" 匹配 "Alex Wong"）或中文 2 字名字（如 "浩然" 匹配 "周浩然"）
+    for member in staff_list:
+        mid = str(member.get("id") or member.get("name") or "")
+        if mid in matched_ids:
+            continue
+        name = str(member.get("name") or "").strip()
+        if not name:
+            continue
+        tokens = [tok for tok in re.split(r"[\s·•/\-()（）]+", name) if len(tok) >= 2]
+        if len(name) >= 3 and re.fullmatch(r"[\u4e00-\u9fff]+", name):
+            tokens.append(name[-2:])
+        for tok in tokens:
+            tok_l = tok.lower()
+            if re.fullmatch(r"[a-z0-9]+", tok_l):
+                m = re.search(rf"\b{re.escape(tok_l)}\b", prompt_l)
+                if m:
+                    found.append((m.start(), member))
+                    matched_ids.add(mid)
+                    break
+            else:
+                idx = prompt_l.find(tok_l)
+                if idx >= 0:
+                    found.append((idx, member))
+                    matched_ids.add(mid)
+                    break
+
     found.sort(key=lambda item: item[0])
     return [m for _, m in found]
 
@@ -709,9 +777,14 @@ class DemoSimulationAdapter:
                 staff_list = sched_data.get("staff") or []
                 shifts_list = sched_data.get("shifts") or []
 
+                known_roles = [
+                    str(m.get("role") or "") for m in staff_list if m.get("role")
+                ] + [
+                    str(sh.get("role") or "") for sh in shifts_list if sh.get("role")
+                ]
                 target_date, explicit_date = _parse_shift_date(user_prompt, week_days)
                 daypart, explicit_daypart, start_t, end_t, explicit_time = _parse_daypart_and_times(user_prompt)
-                explicit_role = _parse_shift_role(user_prompt)
+                explicit_role = _parse_shift_role(user_prompt, known_roles=known_roles)
                 matched_staff = _match_staff_in_prompt(user_prompt, staff_list)
 
                 source_staff: dict[str, Any] | None = None
@@ -1184,6 +1257,7 @@ class DemoSimulationAdapter:
         action_lines: list[str] = []
         for write_tool in (
             "create_supplier_purchase_order",
+            "add_staff_member",
             "assign_shift_coverage",
             "schedule_staff_shift",
             "reassign_staff_shift",
@@ -1196,10 +1270,14 @@ class DemoSimulationAdapter:
             for res in tool_results.get(write_tool, []):
                 if res.get("status") == "pending_approval":
                     action_lines.append(
-                        f"- **【已送入待批核】** {res.get('title')} —— _{res.get('policy_reason')}_（編號：`{res.get('approval_id')}`）"
+                        f"- **【已送入待批核 · 等待老闆授權覆寫】** {res.get('title')} —— _{res.get('policy_reason')}_（編號：`{res.get('approval_id')}`；請於下方直接點擊「授權覆寫並立即執行」或於「待老闆批核」確認）"
                     )
                 elif "error" in res:
                     action_lines.append(f"- **【攔截／異常】** `{write_tool}`：{res['error']}")
+                elif write_tool == "add_staff_member":
+                    action_lines.append(
+                        f"- **【已新增員工】** **{res.get('name')}**（{res.get('role')}，時薪 HK${float(res.get('hourly_rate', 0)):.0f}/h，每週上限 {res.get('max_weekly_hours', 40)}h）已寫入員工名單，可即時於更表指派。"
+                    )
                 elif write_tool == "assign_shift_coverage":
                     daypart_lbl = f" {res.get('daypart')}" if res.get("daypart") else ""
                     time_span = (
@@ -1285,6 +1363,7 @@ def build_llm_adapter(settings: Settings, provider_override: str | None = None) 
             api_key=settings.openai_api_key,
             model=settings.openai_model,
             provider_name="openai",
+            base_url=settings.openai_base_url,
         )
     if provider == "gemini" and settings.gemini_api_key:
         return GeminiAdapter(api_key=settings.gemini_api_key, model=settings.gemini_model)

@@ -257,7 +257,7 @@
                     </div>
                     <div class="prompt-chip-group" aria-label="對話排班指令">
                       <span class="prompt-chip-label">對話編更</span>
-                      <div class="prompt-chips">
+                      <div id="schedule-prompt-chips" class="prompt-chips">
                         <button type="button" class="chip-btn chip-btn-schedule" data-prompt="幫我安排周浩然明日午市做樓面侍應 11:00-15:00">安排周浩然明日午市樓面</button>
                         <button type="button" class="chip-btn chip-btn-schedule" data-prompt="將明日晚市樓面侍應改由陳嘉儀當值">將明日晚市樓面改由陳嘉儀當值</button>
                         <button type="button" class="chip-btn chip-btn-schedule" data-prompt="幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00">安排王偉文明日晚市炒鍋（OT審批）</button>
@@ -277,6 +277,7 @@
               <div id="active-run-output" class="briefing-body muted-text">
                 點擊上方任一營運劇本或輸入指令，備膳智腦將實時查閱餐廳數據、通過風控護欄校驗並輸出營運簡報。
               </div>
+              <div id="active-run-override" class="override-banner-stack hidden"></div>
               <div id="active-run-actions" class="briefing-actions hidden"></div>
               <div id="active-run-trace" class="trace-list hidden"></div>
             </div>
@@ -416,11 +417,12 @@
                     <option value="auto">自動路由（優先已設 API 密鑰 → 演示引擎）</option>
                     <option value="demo">零密鑰香港繁體演示引擎</option>
                     <option value="anthropic">Anthropic Claude（ANTHROPIC_API_KEY）</option>
-                    <option value="openai">OpenAI（OPENAI_API_KEY）</option>
+                    <option value="openai">OpenAI（OPENAI_API_KEY / OPENAI_BASE_URL）</option>
                     <option value="gemini">Google Gemini（GEMINI_API_KEY）</option>
                     <option value="deepseek">DeepSeek（DEEPSEEK_API_KEY）</option>
                     <option value="qwen">通義千問 Qwen（DASHSCOPE_API_KEY）</option>
                   </select>
+                  <div id="llm-provider-status" class="muted-text" style="font-size:12px; margin-top:4px;"></div>
                 </div>
                 <div class="field checkbox-stack">
                   <label class="checkbox-label">

@@ -19,6 +19,8 @@ from mise.api.schemas import (
     PlaybookRunRequest,
     ShiftCreateRequest,
     ShiftUpdateRequest,
+    StaffCreateRequest,
+    StaffUpdateRequest,
     TenantCreateRequest,
     TenantPolicyUpdateRequest,
 )
@@ -105,6 +107,7 @@ _WRITE_TOOL_NAMES = frozenset(
         "create_supplier_purchase_order",
         "log_inventory_waste",
         "update_menu_item_price",
+        "add_staff_member",
         "assign_shift_coverage",
         "schedule_staff_shift",
         "reassign_staff_shift",
@@ -120,6 +123,8 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
     domains_touched: list[str] = []
     domains_mutated: list[str] = []
     updated_shift_dates: list[str] = []
+    pending_approval_ids: list[str] = []
+    pending_approvals: list[dict[str, Any]] = []
     actions_executed_count = 0
     for st in run.steps or []:
         if st.step_type != "tool_call":
@@ -127,6 +132,20 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
         dom = st.tool_domain
         if dom in _KNOWN_DOMAINS and dom not in domains_touched:
             domains_touched.append(dom)
+        if st.policy_decision == "require_approval" and isinstance(st.result_json, dict):
+            apr_id = st.result_json.get("approval_id")
+            if isinstance(apr_id, str) and apr_id and apr_id not in pending_approval_ids:
+                pending_approval_ids.append(apr_id)
+                pending_approvals.append(
+                    {
+                        "id": apr_id,
+                        "title": st.result_json.get("title") or "待老闆批核操作",
+                        "policy_reason": st.result_json.get("policy_reason") or "觸發風控護欄，須老闆授權覆寫。",
+                        "estimated_dollar_impact": float(st.result_json.get("estimated_dollar_impact") or 0.0),
+                        "domain": dom or "operations",
+                        "already_queued_today": bool(st.result_json.get("already_queued_today")),
+                    }
+                )
         if st.tool_name in _WRITE_TOOL_NAMES and st.policy_decision == "allow":
             actions_executed_count += 1
             if dom in _KNOWN_DOMAINS and dom not in domains_mutated:
@@ -148,6 +167,9 @@ def _serialize_run(run: AgentRun, include_steps: bool = True) -> dict[str, Any]:
         "status": run.status,
         "steps_count": run.steps_count,
         "approvals_created": run.approvals_created,
+        "approvals_pending_count": len(pending_approval_ids),
+        "pending_approval_ids": pending_approval_ids,
+        "pending_approvals": pending_approvals,
         "actions_executed_count": actions_executed_count,
         "domains_touched": domains_touched,
         "domains_mutated": domains_mutated,
@@ -310,9 +332,11 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
         backend = "postgresql" if cfg.mise_database_url.startswith("postgresql") else "sqlite"
         return {
             "status": "ok",
-            "version": "0.2.0",
+            "version": "0.3.0",
             "database_backend": backend,
             "resolved_llm_provider": cfg.resolve_provider(),
+            "configured_llm_providers": cfg.configured_providers(),
+            "llm_models": cfg.model_catalog(),
             "tenant_count": tenant_count,
             "prototype_target_cohort": "10-25 restaurants",
         }
@@ -990,6 +1014,103 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return {
                 "result": deleted,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
+
+    @app.get("/api/tenants/{slug}/staff")
+    def list_staff(
+        slug: str,
+        include_inactive: bool = False,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            return {
+                "staff": scheduling.list_staff_members(
+                    db=session,
+                    tenant=tenant,
+                    include_inactive=include_inactive,
+                )
+            }
+
+    @app.post("/api/tenants/{slug}/staff", status_code=201)
+    def create_staff(
+        slug: str,
+        payload: StaffCreateRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                member = scheduling.create_staff_member(
+                    db=session,
+                    tenant=tenant,
+                    name=payload.name,
+                    role=payload.role,
+                    hourly_rate=payload.hourly_rate,
+                    max_weekly_hours=payload.max_weekly_hours,
+                    phone=payload.phone,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "staff_member": member,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
+
+    @app.patch("/api/tenants/{slug}/staff/{staff_id}")
+    def update_staff(
+        slug: str,
+        staff_id: str,
+        payload: StaffUpdateRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                member = scheduling.update_staff_member(
+                    db=session,
+                    tenant=tenant,
+                    staff_member_id=staff_id,
+                    name=payload.name,
+                    role=payload.role,
+                    hourly_rate=payload.hourly_rate,
+                    max_weekly_hours=payload.max_weekly_hours,
+                    phone=payload.phone,
+                    active=payload.active,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "staff_member": member,
+                "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
+            }
+
+    @app.delete("/api/tenants/{slug}/staff/{staff_id}")
+    def delete_staff(
+        slug: str,
+        staff_id: str,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_owner_only(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            try:
+                result = scheduling.deactivate_staff_member(
+                    db=session,
+                    tenant=tenant,
+                    staff_member_id=staff_id,
+                    actor=f"owner:{principal.full_name}",
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return {
+                "result": result,
                 "scheduling": scheduling.get_shift_schedule(session, tenant, days=7),
             }
 

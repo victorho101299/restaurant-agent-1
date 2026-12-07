@@ -30,6 +30,17 @@ const state = {
   rosterMobileDay: "",
   rosterMobileMode: "day", // "day" | "matrix" (used on mobile <= 768px)
   selectedRunOverride: null,
+  health: null,
+  staffEditor: {
+    open: false,
+    mode: "create", // "create" | "edit"
+    id: null,
+    name: "",
+    role: "樓面侍應",
+    hourly_rate: 75,
+    max_weekly_hours: 40,
+    phone: "",
+  },
   allRuns: {
     items: [],
     total: 0,
@@ -504,10 +515,15 @@ async function enterAuthenticatedApp(inspectSlug = null) {
   $("pol-budget").disabled = !isFounder;
 
   const [health, pbData] = await Promise.all([api("/api/health"), api("/api/playbooks")]);
+  state.health = health;
   state.playbooks = pbData.playbooks || [];
   renderPlaybookButtons();
 
-  $("runtime-status-text").textContent = `引擎：${labelOf("provider", health.resolved_llm_provider)}`;
+  const resolvedModel = health.llm_models?.[health.resolved_llm_provider];
+  $("runtime-status-text").textContent =
+    health.resolved_llm_provider === "demo"
+      ? `引擎：${labelOf("provider", "demo")}`
+      : `實戰模型：${labelOf("provider", health.resolved_llm_provider)}${resolvedModel ? ` (${resolvedModel})` : ""}`;
   $("runtime-backend-text").textContent = isFounder
     ? `${health.database_backend.toUpperCase()} · ${health.tenant_count}/25 合作餐廳`
     : `${health.database_backend.toUpperCase()} · 獨立私密資料`;
@@ -728,18 +744,18 @@ function bindEvents() {
     });
   });
 
-  document.querySelectorAll(".chip-btn").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const input = $("agent-prompt-input");
-      const form = $("agent-chat-form");
-      if (!input) return;
-      input.value = chip.dataset.prompt || "";
-      if (form && !$("btn-send-prompt")?.disabled) {
-        form.requestSubmit();
-      } else {
-        input.focus();
-      }
-    });
+  $("agent-chat-form").addEventListener("click", (e) => {
+    const chip = e.target.closest(".chip-btn");
+    if (!chip) return;
+    const input = $("agent-prompt-input");
+    const form = $("agent-chat-form");
+    if (!input) return;
+    input.value = chip.dataset.prompt || "";
+    if (form && !$("btn-send-prompt")?.disabled) {
+      form.requestSubmit();
+    } else {
+      input.focus();
+    }
   });
 
   $("agent-chat-form").addEventListener("submit", async (e) => {
@@ -763,11 +779,16 @@ function bindEvents() {
       state.selectedRunId = res.run.id;
       renderActiveRun();
       renderRecentRuns();
-      showToast(
-        res.run.approvals_created > 0
-          ? `執行完成，新增 ${res.run.approvals_created} 項待批核，各業務看板已同步更新。`
-          : "執行完成，更表及各業務看板已同步更新。"
-      );
+      const pendingGuarded = Number(res.run?.approvals_pending_count || res.run?.approvals_created || 0);
+      const updatedDates = Array.isArray(res.run?.updated_shift_dates) ? res.run.updated_shift_dates : [];
+      if (pendingGuarded > 0) {
+        showToast(`觸發風控護欄（${pendingGuarded} 項），請於簡報下方確認「授權覆寫並立即執行」或駁回。`);
+        $("active-run-override")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else if (updatedDates.length > 0) {
+        showToast(`更表已即時更新（${updatedDates.join("、")}），工時與看板已同步。`);
+      } else {
+        showToast("執行完成，更表及各業務看板已同步更新。");
+      }
     } catch (err) {
       showToast(`執行失敗：${err.message}`);
     } finally {
@@ -912,9 +933,10 @@ async function triggerPlaybook(playbookId) {
     switchView("agent");
     renderActiveRun();
     renderRecentRuns();
+    const pendingGuarded = Number(res.run?.approvals_pending_count || res.run?.approvals_created || 0);
     showToast(
-      res.run.approvals_created > 0
-        ? `劇本完成，新增 ${res.run.approvals_created} 項待批核，更表及各業務看板已同步更新。`
+      pendingGuarded > 0
+        ? `劇本完成，觸發 ${pendingGuarded} 項護欄攔截，請於簡報下方直接批核覆寫。`
         : "劇本完成，更表及各業務看板已同步更新。"
     );
   } catch (err) {
@@ -971,9 +993,65 @@ function renderHeader() {
   $("active-policy-badge").textContent = `${modeLabel} · 免批 ≤ ${fmtMoneyInt(t.auto_approve_po_limit)}`;
 }
 
+function renderDynamicScheduleChips() {
+  const wrap = $("schedule-prompt-chips");
+  if (!wrap || !state.workspace?.scheduling) return;
+  const staff = state.workspace.scheduling.staff || [];
+  if (!staff.length) {
+    wrap.innerHTML = `
+      <button type="button" class="chip-btn chip-btn-schedule" data-prompt="新增明日午市樓面侍應待補班次 11:00-15:00">新增明日午市待補班次</button>
+      <button type="button" class="chip-btn chip-btn-schedule" data-prompt="查看本週 7 日更表及所有待補空缺">查閱本週 7 日更表</button>
+    `;
+    return;
+  }
+
+  const byName = (n) => staff.find((m) => m.name === n);
+  const chow = byName("周浩然");
+  const chan = byName("陳嘉儀");
+  const wong = byName("王偉文");
+
+  let chips = [];
+  if (chow && chan && wong) {
+    chips = [
+      { label: "安排周浩然明日午市樓面", prompt: "幫我安排周浩然明日午市做樓面侍應 11:00-15:00" },
+      { label: "將明日晚市樓面改由陳嘉儀當值", prompt: "將明日晚市樓面侍應改由陳嘉儀當值" },
+      { label: "安排王偉文明日晚市炒鍋（OT審批）", prompt: "幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00" },
+    ];
+  } else {
+    const sorted = [...staff].sort((a, b) => a.hours_scheduled_this_week - b.hours_scheduled_this_week);
+    const first = sorted[0];
+    const second = sorted[1] || first;
+    const nearOt = [...staff].sort((a, b) => b.hours_scheduled_this_week - a.hours_scheduled_this_week)[0];
+    chips.push({
+      label: `安排${first.name}明日午市${first.role}`,
+      prompt: `幫我安排${first.name}明日午市做${first.role} 11:00-15:00`,
+    });
+    if (second) {
+      chips.push({
+        label: `將明日晚市${second.role}改由${second.name}當值`,
+        prompt: `將明日晚市${second.role}改由${second.name}當值`,
+      });
+    }
+    if (nearOt && nearOt.id !== first.id) {
+      chips.push({
+        label: `安排${nearOt.name}明日晚市${nearOt.role}`,
+        prompt: `幫我安排${nearOt.name}明日晚市做${nearOt.role} 16:30-23:00`,
+      });
+    }
+  }
+
+  wrap.innerHTML = chips
+    .map(
+      (c) =>
+        `<button type="button" class="chip-btn chip-btn-schedule" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
+    )
+    .join("");
+}
+
 function renderAllOwnerViews() {
   if (!state.workspace) return;
   if (state.view !== "founder") renderHeader();
+  renderDynamicScheduleChips();
   renderOwnerKpis();
   renderActiveRun();
   renderRecentRuns();
@@ -1021,12 +1099,14 @@ function renderOwnerKpis() {
 
 function renderActiveRun() {
   const isFounder = state.user?.role === "founder";
+  const canDecide = state.user?.role === "owner" && state.user?.tenant_slug === state.activeSlug;
   const runs = state.workspace.runs || [];
   const run =
     runs.find((r) => r.id === state.selectedRunId) ||
     (state.selectedRunOverride && state.selectedRunOverride.id === state.selectedRunId ? state.selectedRunOverride : null) ||
     runs[0];
   const headingEl = $("briefing-heading");
+  const overrideEl = $("active-run-override");
   const actionsEl = $("active-run-actions");
   const traceEl = $("active-run-trace");
 
@@ -1039,6 +1119,10 @@ function renderActiveRun() {
     $("active-run-output").innerHTML = isFounder
       ? '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出簡報與工具調用軌跡。</p>'
       : '<p class="muted-text">點擊上方營運劇本或輸入指令，備膳智腦將自動查閱 POS、庫存、更表與食評資料，並按餐廳護欄輸出營運簡報。</p>';
+    if (overrideEl) {
+      overrideEl.innerHTML = "";
+      overrideEl.classList.add("hidden");
+    }
     if (actionsEl) {
       actionsEl.innerHTML = "";
       actionsEl.classList.add("hidden");
@@ -1053,12 +1137,100 @@ function renderActiveRun() {
     : `${run.created_at ? run.created_at.slice(0, 16).replace("T", " ") : "剛剛完成"}`;
   $("active-run-output").innerHTML = renderMarkdownLite(run.final_response);
 
+  // Resolve approvals triggered by this run against live workspace approval status
+  const allWorkspaceApprovals = state.workspace.approvals || [];
+  const wsApprovalById = new Map(allWorkspaceApprovals.map((a) => [a.id, a]));
+  const runLinkedApprovals = [];
+  const seenAprIds = new Set();
+  for (const stub of run.pending_approvals || []) {
+    if (!stub?.id || seenAprIds.has(stub.id)) continue;
+    seenAprIds.add(stub.id);
+    const live = wsApprovalById.get(stub.id);
+    runLinkedApprovals.push(
+      live || {
+        id: stub.id,
+        title: stub.title,
+        summary: "",
+        policy_reason: stub.policy_reason,
+        estimated_dollar_impact: stub.estimated_dollar_impact || 0,
+        domain: stub.domain || "operations",
+        status: "pending",
+      }
+    );
+  }
+  for (const a of allWorkspaceApprovals) {
+    if (a.run_id === run.id && !seenAprIds.has(a.id)) {
+      seenAprIds.add(a.id);
+      runLinkedApprovals.push(a);
+    }
+  }
+  const activePendingForRun = runLinkedApprovals.filter((a) => a.status === "pending");
+
+  if (overrideEl) {
+    if (!runLinkedApprovals.length) {
+      overrideEl.innerHTML = "";
+      overrideEl.classList.add("hidden");
+    } else {
+      overrideEl.innerHTML = runLinkedApprovals
+        .map((a) => {
+          const isPending = a.status === "pending";
+          const isExecuted = a.status === "executed" || a.status === "approved";
+          const badgeText = isPending
+            ? "護欄攔截 · 需要老闆授權覆寫"
+            : isExecuted
+              ? "已授權覆寫並執行"
+              : "已駁回";
+          const cardStateCls = isPending ? "is-pending" : isExecuted ? "is-executed" : "is-rejected";
+          const actionRow = isPending
+            ? canDecide
+              ? `<div class="override-card-actions">
+                   <button type="button" class="btn btn-approve btn-sm" data-inline-approve="${escapeHtml(a.id)}">✓ 授權覆寫並立即執行</button>
+                   <button type="button" class="btn btn-reject btn-sm" data-inline-reject="${escapeHtml(a.id)}">✕ 取消／駁回</button>
+                 </div>`
+              : `<div class="muted-text" style="font-size:12px;">創辦人只讀巡檢 · 須由餐廳老闆本人登入後授權覆寫</div>`
+            : `<div class="muted-text" style="font-size:12px;">${
+                isExecuted
+                  ? `已由 ${escapeHtml(a.decision_by || "老闆")} 授權執行，更表與看板已即時更新。`
+                  : `已由 ${escapeHtml(a.decision_by || "老闆")} 駁回${a.decision_note ? `（${escapeHtml(a.decision_note)}）` : ""}。`
+              }</div>`;
+
+          return `
+            <div class="override-card ${cardStateCls}">
+              <div class="override-card-head">
+                <span class="tag ${isPending ? "warn" : isExecuted ? "ok" : "rejected"}">${badgeText}</span>
+                ${a.estimated_dollar_impact > 0 ? `<span class="mono muted-text" style="font-size:12px;">預估影響 ${fmtMoney(a.estimated_dollar_impact)}</span>` : ""}
+              </div>
+              <div class="override-card-title">${escapeHtml(a.title)}</div>
+              ${a.summary ? `<div class="muted-text" style="font-size:12.5px;">${escapeHtml(a.summary)}</div>` : ""}
+              <div class="override-card-reason"><strong>攔截原因：</strong>${escapeHtml(a.policy_reason)}</div>
+              ${actionRow}
+            </div>`;
+        })
+        .join("");
+      overrideEl.classList.remove("hidden");
+      if (canDecide) {
+        overrideEl.querySelectorAll("[data-inline-approve]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            btn.disabled = true;
+            btn.textContent = "授權執行中…";
+            decideApproval(btn.dataset.inlineApprove, "approve", { skipPrompt: true });
+          });
+        });
+        overrideEl.querySelectorAll("[data-inline-reject]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            decideApproval(btn.dataset.inlineReject, "reject", { skipPrompt: false });
+          });
+        });
+      }
+    }
+  }
+
   if (actionsEl) {
-    const approvalsCreated = Number(run.approvals_created || 0);
+    const pendingForJump = activePendingForRun.length;
     const buttons = [];
-    if (approvalsCreated > 0) {
+    if (pendingForJump > 0) {
       buttons.push(
-        `<button type="button" class="btn btn-sm btn-approval-jump" data-jump-view="approvals">前往「待老闆批核」確認 (${approvalsCreated})</button>`
+        `<button type="button" class="btn btn-sm btn-approval-jump" data-jump-view="approvals">前往「待老闆批核」隊列 (${pendingForJump})</button>`
       );
     }
     buttons.push(
@@ -1342,25 +1514,40 @@ function renderApprovals() {
   }
 }
 
-async function decideApproval(approvalId, action) {
+async function decideApproval(approvalId, action, opts = {}) {
   let note = "";
-  if (action === "reject") {
-    note = window.prompt("請輸入駁回原因（將記入不可篡改審計日誌）：", "暫緩執行，留待下次送貨週期再議") || "";
+  if (action === "reject" && !opts.skipPrompt) {
+    note = window.prompt("請輸入駁回原因（將記入不可篡改審計日誌）：", "暫緩執行，留待下次安排再議") || "";
   }
+  const prevRunId = state.selectedRunId;
+  const prevRunOverride = state.selectedRunOverride;
   try {
-    await api(`/api/tenants/${state.activeSlug}/approvals/${approvalId}/${action}`, {
+    const res = await api(`/api/tenants/${state.activeSlug}/approvals/${approvalId}/${action}`, {
       method: "POST",
       body: JSON.stringify({ note }),
     });
+    const approvedShiftDate = res.approval?.execution_result?.shift_date;
+    if (action === "approve" && typeof approvedShiftDate === "string" && approvedShiftDate) {
+      state.rosterMobileDay = approvedShiftDate;
+    }
     await loadWorkspace(state.activeSlug);
+    if (prevRunId) {
+      state.selectedRunId = prevRunId;
+      state.selectedRunOverride = prevRunOverride;
+      renderActiveRun();
+      renderRecentRuns();
+    }
     await refreshFounder();
     showToast(
       action === "approve"
-        ? "已批核並執行，更表／庫存／餐牌／口碑已同步更新。"
+        ? approvedShiftDate
+          ? `已授權覆寫並即時寫入更表（${approvedShiftDate}）！`
+          : "已授權批核並執行，更表／庫存／餐牌／口碑已同步更新。"
         : "已駁回並記入審計日誌。"
     );
   } catch (err) {
     showToast(`審批操作失敗：${err.message}`);
+    renderActiveRun();
   }
 }
 
@@ -1858,38 +2045,87 @@ function renderSchedulingPane() {
     })
     .join("");
 
-  // Staff weekly hours & OT summary strip
-  const staffCardsHtml = staff
-    .map((m) => {
-      const pct = Math.min(100, Math.round((m.hours_scheduled_this_week / Math.max(1, m.max_weekly_hours)) * 100));
-      const otHours = Math.max(0, +(m.hours_scheduled_this_week - 40).toFixed(1));
-      const nearCap = m.hours_scheduled_this_week >= m.max_weekly_hours - 2 && otHours === 0;
-      const fillClass = otHours > 0 ? "danger" : nearCap ? "warn" : "ok";
-      return `
-        <div class="staff-hour-card">
-          <div class="staff-hour-top">
-            <div>
-              <strong>${escapeHtml(m.name)}</strong>
-              <span class="muted-text" style="font-size:11.5px;"> · ${escapeHtml(m.role)}</span>
-            </div>
-            ${
-              otHours > 0
-                ? `<span class="tag danger">OT +${otHours}h</span>`
-                : nearCap
-                  ? `<span class="tag warn">接近上限</span>`
-                  : `<span class="tag ok">正常</span>`
-            }
-          </div>
-          <div class="staff-hour-bar">
-            <div class="staff-hour-fill ${fillClass}" style="width:${pct}%"></div>
-          </div>
-          <div class="staff-hour-meta mono">
-            <span>本週 ${m.hours_scheduled_this_week} / ${m.max_weekly_hours}h</span>
-            <span>${fmtMoneyInt(m.hourly_rate)}/h</span>
-          </div>
-        </div>`;
-    })
-    .join("");
+  // Staff weekly hours & OT summary strip (with real employee management actions for owners)
+  const se = state.staffEditor;
+  const roleDatalistOptions = roles.map((r) => `<option value="${escapeHtml(r)}"></option>`).join("");
+  const staffEditorHtml =
+    canEdit && se.open
+      ? `
+      <form id="staff-editor-form" class="shift-composer staff-editor-form">
+        <div class="shift-composer-head">
+          <strong>${se.mode === "edit" ? "編輯員工資料" : "新增餐廳真實員工"}</strong>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-close-staff-editor">收起</button>
+        </div>
+        <div class="shift-composer-grid">
+          <label>員工姓名
+            <input id="se-name" type="text" placeholder="例如：阿傑 / Alex Wong" value="${escapeHtml(se.name)}" required />
+          </label>
+          <label>崗位（可輸入自訂崗位）
+            <input id="se-role" type="text" list="roster-roles-datalist" placeholder="例如：樓面侍應、收銀員、壽司師傅" value="${escapeHtml(se.role)}" required />
+            <datalist id="roster-roles-datalist">${roleDatalistOptions}</datalist>
+          </label>
+          <label>時薪（HK$/h）
+            <input id="se-rate" type="number" step="1" min="1" max="2000" value="${escapeHtml(se.hourly_rate)}" required />
+          </label>
+          <label>每週工時上限（h）
+            <input id="se-max-hours" type="number" step="0.5" min="1" max="100" value="${escapeHtml(se.max_weekly_hours)}" required />
+          </label>
+          <label>WhatsApp / 聯絡電話
+            <input id="se-phone" type="text" placeholder="+852-9123-4567" value="${escapeHtml(se.phone)}" />
+          </label>
+        </div>
+        <div class="shift-composer-foot">
+          <span class="muted-text" style="font-size:12px;">儲存後即可於每週更表下拉選單及首頁 AI 對話排班即時指派此員工。</span>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-staff">${se.mode === "edit" ? "儲存修改" : "加入員工名單"}</button>
+        </div>
+      </form>
+    `
+      : "";
+
+  const staffCardsHtml = staff.length
+    ? staff
+        .map((m) => {
+          const pct = Math.min(100, Math.round((m.hours_scheduled_this_week / Math.max(1, m.max_weekly_hours)) * 100));
+          const otHours = Math.max(0, +(m.hours_scheduled_this_week - 40).toFixed(1));
+          const nearCap = m.hours_scheduled_this_week >= m.max_weekly_hours - 2 && otHours === 0;
+          const fillClass = otHours > 0 ? "danger" : nearCap ? "warn" : "ok";
+          return `
+            <div class="staff-hour-card">
+              <div class="staff-hour-top">
+                <div>
+                  <strong>${escapeHtml(m.name)}</strong>
+                  <span class="muted-text" style="font-size:11.5px;"> · ${escapeHtml(m.role)}</span>
+                </div>
+                ${
+                  otHours > 0
+                    ? `<span class="tag danger">OT +${otHours}h</span>`
+                    : nearCap
+                      ? `<span class="tag warn">接近上限</span>`
+                      : `<span class="tag ok">正常</span>`
+                }
+              </div>
+              <div class="staff-hour-bar">
+                <div class="staff-hour-fill ${fillClass}" style="width:${pct}%"></div>
+              </div>
+              <div class="staff-hour-meta mono">
+                <span>本週 ${m.hours_scheduled_this_week} / ${m.max_weekly_hours}h</span>
+                <span>${fmtMoneyInt(m.hourly_rate)}/h</span>
+              </div>
+              ${
+                canEdit
+                  ? `<div class="staff-card-actions">
+                       <span class="mono muted-text" style="font-size:11px;">${escapeHtml(m.phone || "")}</span>
+                       <div style="display:flex; gap:6px;">
+                         <button type="button" class="text-link staff-act-btn" data-edit-staff="${escapeHtml(m.id)}">編輯</button>
+                         <button type="button" class="text-link staff-act-btn danger-link" data-deactivate-staff="${escapeHtml(m.id)}">停用</button>
+                       </div>
+                     </div>`
+                  : ""
+              }
+            </div>`;
+        })
+        .join("")
+    : `<div class="mshift-empty">本餐廳尚未登記任何真實員工，點擊上方「+ 新增員工」即可建立團隊並透過更表或 AI 助手安排班次。</div>`;
 
   // 1b) Mobile cards for original comparison list
   const shiftCardsMobile = shifts
@@ -2097,7 +2333,15 @@ function renderSchedulingPane() {
       </div>
 
       <div class="staff-hours-section">
-        <div class="eyebrow" style="margin-bottom:8px;">員工本週工時與 OT 加班監察（超過 40h 觸發 1.5× 加班費提示）</div>
+        <div class="staff-section-head">
+          <div class="eyebrow">真實員工名單與本週工時監察（超過 40h 觸發 1.5× 加班費提示）</div>
+          ${
+            canEdit
+              ? `<button type="button" class="btn btn-secondary btn-sm" id="btn-open-add-staff">${se.open && se.mode === "create" ? "收起新增員工" : "+ 新增員工"}</button>`
+              : ""
+          }
+        </div>
+        ${staffEditorHtml}
         <div class="staff-hours-grid">
           ${staffCardsHtml}
         </div>
@@ -2277,6 +2521,122 @@ function renderSchedulingPane() {
       }
     });
   });
+
+  // Real employee management handlers (owner-only)
+  const addStaffBtn = $("btn-open-add-staff");
+  if (addStaffBtn) {
+    addStaffBtn.addEventListener("click", () => {
+      const wasCreateOpen = state.staffEditor.open && state.staffEditor.mode === "create";
+      state.staffEditor = {
+        open: !wasCreateOpen,
+        mode: "create",
+        id: null,
+        name: "",
+        role: "樓面侍應",
+        hourly_rate: 75,
+        max_weekly_hours: 40,
+        phone: "",
+      };
+      renderSchedulingPane();
+      if (state.staffEditor.open) {
+        $("staff-editor-form")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    });
+  }
+
+  const closeStaffBtn = $("btn-close-staff-editor");
+  if (closeStaffBtn) {
+    closeStaffBtn.addEventListener("click", () => {
+      state.staffEditor.open = false;
+      renderSchedulingPane();
+    });
+  }
+
+  $("ops-scheduling").querySelectorAll("[data-edit-staff]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const member = staff.find((m) => m.id === btn.dataset.editStaff);
+      if (!member) return;
+      state.staffEditor = {
+        open: true,
+        mode: "edit",
+        id: member.id,
+        name: member.name,
+        role: member.role,
+        hourly_rate: member.hourly_rate,
+        max_weekly_hours: member.max_weekly_hours,
+        phone: member.phone || "",
+      };
+      renderSchedulingPane();
+      $("staff-editor-form")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+  });
+
+  $("ops-scheduling").querySelectorAll("[data-deactivate-staff]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const member = staff.find((m) => m.id === btn.dataset.deactivateStaff);
+      if (!member) return;
+      if (!window.confirm(`確定停用員工「${member.name}」？其未來已排班次將自動轉為待補空缺。`)) return;
+      btn.disabled = true;
+      try {
+        const res = await api(`/api/tenants/${state.activeSlug}/staff/${member.id}`, {
+          method: "DELETE",
+        });
+        state.workspace.scheduling = res.scheduling;
+        if (state.staffEditor.id === member.id) state.staffEditor.open = false;
+        renderDynamicScheduleChips();
+        renderOwnerKpis();
+        renderSchedulingPane();
+        showToast(`已停用員工「${member.name}」並同步更新更表。`);
+      } catch (err) {
+        showToast(`停用失敗：${err.message}`);
+        btn.disabled = false;
+      }
+    });
+  });
+
+  const staffForm = $("staff-editor-form");
+  if (staffForm) {
+    staffForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const submitBtn = $("btn-submit-staff");
+      submitBtn.disabled = true;
+      submitBtn.textContent = "儲存中…";
+      try {
+        const payload = {
+          name: $("se-name").value.trim(),
+          role: $("se-role").value.trim(),
+          hourly_rate: Number($("se-rate").value),
+          max_weekly_hours: Number($("se-max-hours").value),
+          phone: $("se-phone").value.trim(),
+        };
+        const isEdit = state.staffEditor.mode === "edit" && state.staffEditor.id;
+        const url = isEdit
+          ? `/api/tenants/${state.activeSlug}/staff/${state.staffEditor.id}`
+          : `/api/tenants/${state.activeSlug}/staff`;
+        const res = await api(url, {
+          method: isEdit ? "PATCH" : "POST",
+          body: JSON.stringify(payload),
+        });
+        state.workspace.scheduling = res.scheduling;
+        state.staffEditor.open = false;
+        renderDynamicScheduleChips();
+        renderOwnerKpis();
+        renderSchedulingPane();
+        showToast(
+          isEdit
+            ? `已更新員工「${res.staff_member.name}」資料。`
+            : `已新增員工「${res.staff_member.name}」（${res.staff_member.role}），現可即時編更或以 AI 對話指派！`
+        );
+      } catch (err) {
+        showToast(`儲存員工失敗：${err.message}`);
+      } finally {
+        if ($("btn-submit-staff")) {
+          $("btn-submit-staff").disabled = false;
+          $("btn-submit-staff").textContent = state.staffEditor.mode === "edit" ? "儲存修改" : "加入員工名單";
+        }
+      }
+    });
+  }
 }
 
 function renderPolicyAndAudit() {
@@ -2290,6 +2650,25 @@ function renderPolicyAndAudit() {
   $("pol-provider").value = t.llm_provider;
   $("pol-guest-approval").checked = Boolean(t.require_approval_for_guest_comms);
   $("pol-ot-approval").checked = Boolean(t.require_approval_for_overtime);
+
+  const statusEl = $("llm-provider-status");
+  if (statusEl && state.health) {
+    const configured = state.health.configured_llm_providers || [];
+    const models = state.health.llm_models || {};
+    if (configured.length) {
+      const listTxt = configured
+        .map((p) => `${labelOf("provider", p)}${models[p] ? ` (${models[p]})` : ""}`)
+        .join("、");
+      const warnMissing =
+        t.llm_provider !== "auto" && t.llm_provider !== "demo" && !configured.includes(t.llm_provider)
+          ? ` ⚠️ 所選「${labelOf("provider", t.llm_provider)}」未設定伺服器 API Key，將暫時回退演示引擎。`
+          : "";
+      statusEl.textContent = `已配置實戰大模型：${listTxt}。${warnMissing}`;
+    } else {
+      statusEl.textContent =
+        "目前伺服器尚未設定實戰大模型 API Key（正使用演示引擎）。於環境變數設定 ANTHROPIC_API_KEY、OPENAI_API_KEY、GEMINI_API_KEY、DEEPSEEK_API_KEY 或 DASHSCOPE_API_KEY 後即可無縫切換真實大模型執行排班與營運。";
+    }
+  }
 
   const audits = state.workspace.audit_logs || [];
   $("audit-log-list").innerHTML = audits

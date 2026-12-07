@@ -12,6 +12,51 @@ from mise.models import AuditLog, RestaurantTenant, ShiftAssignment, StaffMember
 WEEKDAY_ZH = ["週一", "週二", "週三", "週四", "週五", "週六", "週日"]
 
 
+def _normalize_iso_date(raw: str) -> date:
+    cleaned = str(raw or "").strip().replace("/", "-")
+    if not cleaned:
+        raise ValueError("缺少排班日期（YYYY-MM-DD）。")
+    parts = cleaned.split("-")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        cleaned = f"{int(parts[0]):04d}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+    return date.fromisoformat(cleaned)
+
+
+def _normalize_time_str(raw: str | None, fallback: str = "16:30") -> str:
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return fallback
+    parts = cleaned.split(":")
+    if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+        hh = max(0, min(23, int(parts[0])))
+        mm = max(0, min(59, int(parts[1])))
+        return f"{hh:02d}:{mm:02d}"
+    return fallback
+
+
+def _normalize_daypart(raw: str | None, start_time: str = "16:30", end_time: str = "23:00") -> str:
+    cleaned = str(raw or "").strip()
+    lower = cleaned.lower()
+    if cleaned in ("午市", "晚市", "全日"):
+        return cleaned
+    if any(k in lower for k in ("午", "lunch", "midday", "brunch", "morning", "早")):
+        return "午市"
+    if any(k in lower for k in ("全", "full")):
+        return "全日"
+    if any(k in lower for k in ("晚", "dinner", "evening", "night", "supper")):
+        return "晚市"
+    try:
+        sh = int(start_time.split(":")[0])
+        eh = int(end_time.split(":")[0])
+        if sh < 14 and eh <= 16:
+            return "午市"
+        if sh < 14 and eh >= 19:
+            return "全日"
+    except Exception:
+        pass
+    return "晚市"
+
+
 def _compute_hours(start_time: str, end_time: str, fallback: float = 6.0) -> float:
     try:
         sh, sm = (int(x) for x in start_time.split(":", 1))
@@ -23,6 +68,232 @@ def _compute_hours(start_time: str, end_time: str, fallback: float = 6.0) -> flo
         return round((end_min - start_min) / 60.0, 1)
     except Exception:
         return fallback
+
+
+def _serialize_staff_member(member: StaffMember) -> dict[str, Any]:
+    return {
+        "id": member.id,
+        "name": member.name,
+        "role": member.role,
+        "hourly_rate": member.hourly_rate,
+        "max_weekly_hours": member.max_weekly_hours,
+        "hours_scheduled_this_week": round(member.hours_scheduled_this_week, 1),
+        "phone": member.phone,
+        "active": bool(member.active),
+    }
+
+
+def list_staff_members(
+    db: Session,
+    tenant: RestaurantTenant,
+    include_inactive: bool = False,
+) -> list[dict[str, Any]]:
+    """列出單間餐廳的實時員工名單。"""
+    stmt = select(StaffMember).where(StaffMember.tenant_id == tenant.id)
+    if not include_inactive:
+        stmt = stmt.where(StaffMember.active.is_(True))
+    members = list(db.scalars(stmt.order_by(StaffMember.active.desc(), StaffMember.role, StaffMember.name)).all())
+    return [_serialize_staff_member(m) for m in members]
+
+
+def create_staff_member(
+    db: Session,
+    tenant: RestaurantTenant,
+    name: str,
+    role: str,
+    hourly_rate: float = 75.0,
+    max_weekly_hours: float = 40.0,
+    phone: str = "",
+    actor: str = "owner",
+) -> dict[str, Any]:
+    """為餐廳新增真實員工資料，新增後即可於每週更表及 AI 對話排班中即時指派。"""
+    clean_name = str(name or "").strip()
+    clean_role = str(role or "").strip() or "樓面侍應"
+    clean_phone = str(phone or "").strip()
+    if len(clean_name) < 1:
+        raise ValueError("請輸入員工姓名。")
+    rate = round(float(hourly_rate), 2)
+    max_h = round(float(max_weekly_hours), 1)
+    if rate <= 0:
+        raise ValueError("時薪必須大於 0。")
+    if max_h <= 0 or max_h > 100:
+        raise ValueError("每週工時上限須介乎 1 至 100 小時。")
+
+    existing_active = list(
+        db.scalars(
+            select(StaffMember).where(
+                StaffMember.tenant_id == tenant.id,
+                StaffMember.active.is_(True),
+            )
+        ).all()
+    )
+    for m in existing_active:
+        if m.name.strip().lower() == clean_name.lower():
+            raise ValueError(f"員工「{clean_name}」已在現職名單中，請使用其他姓名或直接編輯現有員工。")
+
+    member = StaffMember(
+        tenant_id=tenant.id,
+        name=clean_name,
+        role=clean_role,
+        hourly_rate=rate,
+        max_weekly_hours=max_h,
+        hours_scheduled_this_week=0.0,
+        phone=clean_phone or "+852-9000-0000",
+        active=True,
+    )
+    db.add(member)
+    db.flush()
+    db.add(
+        AuditLog(
+            tenant_id=tenant.id,
+            actor=actor,
+            action="create_staff_member",
+            domain="scheduling",
+            details_json={
+                "staff_member_id": member.id,
+                "name": member.name,
+                "role": member.role,
+                "hourly_rate": member.hourly_rate,
+                "max_weekly_hours": member.max_weekly_hours,
+            },
+        )
+    )
+    db.flush()
+    return _serialize_staff_member(member)
+
+
+def update_staff_member(
+    db: Session,
+    tenant: RestaurantTenant,
+    staff_member_id: str,
+    name: str | None = None,
+    role: str | None = None,
+    hourly_rate: float | None = None,
+    max_weekly_hours: float | None = None,
+    phone: str | None = None,
+    active: bool | None = None,
+    actor: str = "owner",
+) -> dict[str, Any]:
+    """更新餐廳員工的姓名、崗位、時薪、每週工時上限、聯絡電話或在職狀態。"""
+    member = db.scalar(
+        select(StaffMember).where(
+            StaffMember.id == staff_member_id,
+            StaffMember.tenant_id == tenant.id,
+        )
+    )
+    if member is None:
+        raise ValueError(f"找不到員工 '{staff_member_id}'。")
+
+    changes: dict[str, Any] = {}
+    if name is not None:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("員工姓名不可為空。")
+        if clean_name != member.name:
+            member.name = clean_name
+            changes["name"] = clean_name
+            # 同步更新未來班次的員工顯示姓名
+            today = date.today()
+            upcoming = list(
+                db.scalars(
+                    select(ShiftAssignment).where(
+                        ShiftAssignment.tenant_id == tenant.id,
+                        ShiftAssignment.staff_member_id == member.id,
+                        ShiftAssignment.shift_date >= today,
+                    )
+                ).all()
+            )
+            for sh in upcoming:
+                sh.staff_name = clean_name
+    if role is not None:
+        clean_role = role.strip()
+        if clean_role:
+            member.role = clean_role
+            changes["role"] = clean_role
+    if hourly_rate is not None:
+        rate = round(float(hourly_rate), 2)
+        if rate <= 0:
+            raise ValueError("時薪必須大於 0。")
+        member.hourly_rate = rate
+        changes["hourly_rate"] = rate
+    if max_weekly_hours is not None:
+        max_h = round(float(max_weekly_hours), 1)
+        if max_h <= 0 or max_h > 100:
+            raise ValueError("每週工時上限須介乎 1 至 100 小時。")
+        member.max_weekly_hours = max_h
+        changes["max_weekly_hours"] = max_h
+    if phone is not None:
+        member.phone = phone.strip()
+        changes["phone"] = member.phone
+    if active is not None:
+        member.active = bool(active)
+        changes["active"] = member.active
+
+    db.add(
+        AuditLog(
+            tenant_id=tenant.id,
+            actor=actor,
+            action="update_staff_member",
+            domain="scheduling",
+            details_json={"staff_member_id": member.id, "changes": changes},
+        )
+    )
+    db.flush()
+    return _serialize_staff_member(member)
+
+
+def deactivate_staff_member(
+    db: Session,
+    tenant: RestaurantTenant,
+    staff_member_id: str,
+    actor: str = "owner",
+) -> dict[str, Any]:
+    """停用離職員工，並將其未來已排班次轉回待補空缺以確保更表一致。"""
+    member = db.scalar(
+        select(StaffMember).where(
+            StaffMember.id == staff_member_id,
+            StaffMember.tenant_id == tenant.id,
+        )
+    )
+    if member is None:
+        raise ValueError(f"找不到員工 '{staff_member_id}'。")
+
+    today = date.today()
+    upcoming = list(
+        db.scalars(
+            select(ShiftAssignment).where(
+                ShiftAssignment.tenant_id == tenant.id,
+                ShiftAssignment.staff_member_id == member.id,
+                ShiftAssignment.shift_date >= today,
+            )
+        ).all()
+    )
+    unassigned_count = 0
+    for sh in upcoming:
+        sh.staff_member_id = None
+        sh.staff_name = None
+        sh.status = "open_gap"
+        member.hours_scheduled_this_week = round(max(0.0, member.hours_scheduled_this_week - sh.hours), 1)
+        unassigned_count += 1
+
+    member.active = False
+    details = {
+        "staff_member_id": member.id,
+        "name": member.name,
+        "role": member.role,
+        "unassigned_future_shifts": unassigned_count,
+    }
+    db.add(
+        AuditLog(
+            tenant_id=tenant.id,
+            actor=actor,
+            action="deactivate_staff_member",
+            domain="scheduling",
+            details_json=details,
+        )
+    )
+    db.flush()
+    return {"deactivated": True, **details}
 
 
 def get_shift_schedule(
@@ -156,7 +427,11 @@ def get_shift_schedule(
 
 
 def evaluate_shift_coverage(
-    db: Session, tenant: RestaurantTenant, shift_id: str, staff_member_id: str
+    db: Session,
+    tenant: RestaurantTenant,
+    shift_id: str,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
 ) -> dict[str, Any]:
     """Compute overtime & cost impact before executing shift coverage."""
     shift = db.scalar(
@@ -167,14 +442,9 @@ def evaluate_shift_coverage(
     )
     if shift is None:
         raise ValueError(f"Shift '{shift_id}' not found for tenant '{tenant.slug}'.")
-    member = db.scalar(
-        select(StaffMember).where(
-            StaffMember.id == staff_member_id,
-            StaffMember.tenant_id == tenant.id,
-        )
-    )
+    member = _resolve_staff_member(db, tenant, staff_member_id=staff_member_id, staff_name=staff_name)
     if member is None:
-        raise ValueError(f"Staff member '{staff_member_id}' not found for tenant '{tenant.slug}'.")
+        raise ValueError("請指定員工編號（staff_member_id）或姓名（staff_name）以進行補位。")
 
     if shift.staff_member_id == member.id:
         projected_hours = round(member.hours_scheduled_this_week, 1)
@@ -199,12 +469,19 @@ def assign_shift_coverage(
     tenant: RestaurantTenant,
     connectors: ConnectorBundle,
     shift_id: str,
-    staff_member_id: str,
+    staff_member_id: str | None = None,
+    staff_name: str | None = None,
     notes: str = "",
     actor: str = "agent",
 ) -> dict[str, Any]:
     """Assign a staff member to cover an open shift or callout and dispatch notification."""
-    info = evaluate_shift_coverage(db, tenant, shift_id, staff_member_id)
+    info = evaluate_shift_coverage(
+        db,
+        tenant,
+        shift_id,
+        staff_member_id=staff_member_id,
+        staff_name=staff_name,
+    )
     shift: ShiftAssignment = info["shift"]
     member: StaffMember = info["member"]
 
@@ -285,8 +562,11 @@ def create_shift_assignment(
     actor: str = "owner",
 ) -> dict[str, Any]:
     """老闆於每週更表新增班次，可即時指派員工或設為待補缺口。"""
-    s_date = date.fromisoformat(shift_date_str)
-    hours = _compute_hours(start_time, end_time)
+    s_date = _normalize_iso_date(shift_date_str)
+    norm_start = _normalize_time_str(start_time, "16:30")
+    norm_end = _normalize_time_str(end_time, "23:00")
+    norm_daypart = _normalize_daypart(daypart, norm_start, norm_end)
+    hours = _compute_hours(norm_start, norm_end)
     member: StaffMember | None = None
     if staff_member_id:
         member = db.scalar(
@@ -299,13 +579,14 @@ def create_shift_assignment(
             raise ValueError("找不到該員工，無法加入更表。")
         member.hours_scheduled_this_week = round(member.hours_scheduled_this_week + hours, 1)
 
+    clean_role = str(role or "").strip() or (member.role if member else "樓面侍應")
     sh = ShiftAssignment(
         tenant_id=tenant.id,
         shift_date=s_date,
-        daypart=daypart,
-        role=role,
-        start_time=start_time,
-        end_time=end_time,
+        daypart=norm_daypart,
+        role=clean_role,
+        start_time=norm_start,
+        end_time=norm_end,
         hours=hours,
         staff_member_id=member.id if member else None,
         staff_name=member.name if member else None,
@@ -481,19 +762,24 @@ def _resolve_staff_member(
     staff_name: str | None = None,
 ) -> StaffMember | None:
     """依員工 ID 或姓名（精確／模糊）於單一餐廳租戶內解析員工記錄。"""
-    if staff_member_id:
+    if staff_member_id and str(staff_member_id).strip():
+        sid = str(staff_member_id).strip()
         member = db.scalar(
             select(StaffMember).where(
-                StaffMember.id == staff_member_id,
+                StaffMember.id == sid,
                 StaffMember.tenant_id == tenant.id,
             )
         )
         if member is None:
-            raise ValueError(f"找不到員工 '{staff_member_id}'，無法編更。")
+            # 某些大模型可能把員工姓名誤填進 staff_member_id，嘗試按姓名救援解析
+            fallback = _resolve_staff_member(db, tenant, staff_member_id=None, staff_name=sid)
+            if fallback is not None:
+                return fallback
+            raise ValueError(f"找不到員工 '{sid}'，無法編更。")
         return member
 
-    if staff_name and staff_name.strip():
-        query = staff_name.strip()
+    if staff_name and str(staff_name).strip():
+        query = str(staff_name).strip()
         query_l = query.lower()
         candidates = list(
             db.scalars(
@@ -502,14 +788,22 @@ def _resolve_staff_member(
                 .order_by(StaffMember.active.desc(), StaffMember.name)
             ).all()
         )
-        for m in candidates:
+        active_cands = [m for m in candidates if m.active] or candidates
+        for m in active_cands:
             if m.name.strip().lower() == query_l:
                 return m
-        for m in candidates:
-            m_l = m.name.strip().lower()
-            if query_l in m_l or m_l in query_l:
-                return m
-        raise ValueError(f"找不到名為「{query}」的員工，請確認員工名單。")
+        partial_matches = [
+            m
+            for m in active_cands
+            if query_l in m.name.strip().lower() or m.name.strip().lower() in query_l
+        ]
+        if len(partial_matches) == 1:
+            return partial_matches[0]
+        if len(partial_matches) > 1:
+            names_str = "、".join(m.name for m in partial_matches[:5])
+            raise ValueError(f"「{query}」同時匹配多位員工（{names_str}），請提供完整姓名。")
+        active_names = "、".join(m.name for m in active_cands[:8]) or "（目前尚無員工，請先於更表頁新增員工）"
+        raise ValueError(f"找不到名為「{query}」的員工。現職名單：{active_names}。")
 
     return None
 
@@ -518,17 +812,21 @@ def evaluate_new_shift_schedule(
     db: Session,
     tenant: RestaurantTenant,
     shift_date_str: str,
-    daypart: str,
-    role: str,
-    start_time: str,
-    end_time: str,
+    daypart: str = "晚市",
+    role: str = "",
+    start_time: str = "16:30",
+    end_time: str = "23:00",
     staff_member_id: str | None = None,
     staff_name: str | None = None,
 ) -> dict[str, Any]:
     """於新增班次前評估本週累計工時、加班（OT）時數及預估人工開支。"""
-    s_date = date.fromisoformat(shift_date_str)
-    hours = _compute_hours(start_time, end_time)
+    s_date = _normalize_iso_date(shift_date_str)
+    norm_start = _normalize_time_str(start_time, "16:30")
+    norm_end = _normalize_time_str(end_time, "23:00")
+    norm_daypart = _normalize_daypart(daypart, norm_start, norm_end)
+    hours = _compute_hours(norm_start, norm_end)
     member = _resolve_staff_member(db, tenant, staff_member_id=staff_member_id, staff_name=staff_name)
+    norm_role = str(role or "").strip() or (member.role if member is not None else "樓面侍應")
 
     if member is not None:
         projected_weekly_hours = round(member.hours_scheduled_this_week + hours, 1)
@@ -542,10 +840,10 @@ def evaluate_new_shift_schedule(
 
     return {
         "shift_date": s_date.isoformat(),
-        "daypart": daypart,
-        "role": role,
-        "start_time": start_time,
-        "end_time": end_time,
+        "daypart": norm_daypart,
+        "role": norm_role,
+        "start_time": norm_start,
+        "end_time": norm_end,
         "hours": hours,
         "member": member,
         "projected_weekly_hours": projected_weekly_hours,
@@ -615,7 +913,7 @@ def schedule_shift_via_agent(
     connectors: ConnectorBundle,
     shift_date: str,
     daypart: str = "晚市",
-    role: str = "樓面侍應",
+    role: str = "",
     start_time: str = "16:30",
     end_time: str = "23:00",
     staff_member_id: str | None = None,
@@ -636,21 +934,25 @@ def schedule_shift_via_agent(
         staff_name=staff_name,
     )
     member: StaffMember | None = info["member"]
+    norm_daypart = info["daypart"]
+    norm_role = info["role"]
+    norm_start = info["start_time"]
+    norm_end = info["end_time"]
     created = create_shift_assignment(
         db=db,
         tenant=tenant,
         shift_date_str=info["shift_date"],
-        daypart=daypart,
-        role=role,
-        start_time=start_time,
-        end_time=end_time,
+        daypart=norm_daypart,
+        role=norm_role,
+        start_time=norm_start,
+        end_time=norm_end,
         staff_member_id=member.id if member else None,
         notes=notes,
         actor=actor,
     )
 
     if member is not None:
-        shift_summary = f"{created['shift_date']} {daypart} {role} ({start_time}-{end_time})"
+        shift_summary = f"{created['shift_date']} {norm_daypart} {norm_role} ({norm_start}-{norm_end})"
         receipt = connectors.messaging.notify_staff_shift(
             tenant_slug=tenant.slug,
             staff_name=member.name,
@@ -659,7 +961,7 @@ def schedule_shift_via_agent(
         )
         notification = receipt.message
     else:
-        notification = f"已新增待補空缺更期：{created['shift_date']} {daypart} {role}（{start_time}-{end_time}，{created['hours']}h）。"
+        notification = f"已新增待補空缺更期：{created['shift_date']} {norm_daypart} {norm_role}（{norm_start}-{norm_end}，{created['hours']}h）。"
 
     return {
         **created,
