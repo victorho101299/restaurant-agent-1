@@ -33,6 +33,8 @@ const state = {
   allRuns: {
     items: [],
     total: 0,
+    page: 1,
+    pageSize: 15,
     filter: "all", // "all" | "playbook" | "chat"
     loading: false,
   },
@@ -711,12 +713,18 @@ function bindEvents() {
   $("btn-jump-approvals").addEventListener("click", () => switchView("approvals"));
   $("btn-view-all-runs")?.addEventListener("click", () => openAllRunsView());
   $("btn-runs-back-agent")?.addEventListener("click", () => switchView("agent"));
-  $("btn-load-more-runs")?.addEventListener("click", () => loadAllRuns(true));
+  $("btn-runs-prev")?.addEventListener("click", () => {
+    if (state.allRuns.page > 1) loadAllRuns(state.allRuns.page - 1);
+  });
+  $("btn-runs-next")?.addEventListener("click", () => {
+    const totalPages = Math.max(1, Math.ceil((state.allRuns.total || 0) / state.allRuns.pageSize));
+    if (state.allRuns.page < totalPages) loadAllRuns(state.allRuns.page + 1);
+  });
   document.querySelectorAll(".runs-filter").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.allRuns.filter = btn.dataset.runsFilter;
       document.querySelectorAll(".runs-filter").forEach((b) => b.classList.toggle("active", b === btn));
-      loadAllRuns(false);
+      loadAllRuns(1);
     });
   });
 
@@ -1102,11 +1110,9 @@ function renderActiveRun() {
 
 function renderRecentRuns() {
   const runs = state.workspace.runs || [];
-  const totalCount = Number(state.workspace.runs_total_count ?? runs.length);
-  $("runs-count-label").textContent = `${totalCount} 筆`;
   const viewAllBtn = $("btn-view-all-runs");
   if (viewAllBtn) {
-    viewAllBtn.textContent = totalCount > 12 ? `查看全部執行記錄（共 ${totalCount} 筆）→` : "查看全部執行記錄 →";
+    viewAllBtn.textContent = "查看全部執行記錄 →";
   }
   const el = $("recent-runs-list");
   if (!runs.length) {
@@ -1152,54 +1158,53 @@ function renderRecentRuns() {
 
 async function openAllRunsView() {
   state.allRuns.filter = "all";
+  state.allRuns.page = 1;
   document.querySelectorAll(".runs-filter").forEach((b) => {
     b.classList.toggle("active", b.dataset.runsFilter === "all");
   });
   switchView("runs");
-  await loadAllRuns(false);
+  await loadAllRuns(1);
 }
 
-async function loadAllRuns(append = false) {
+async function loadAllRuns(page = 1) {
   if (!state.activeSlug || state.allRuns.loading) return;
+  const targetPage = Math.max(1, Number(page) || 1);
+  const pageSize = state.allRuns.pageSize || 15;
   state.allRuns.loading = true;
   const listEl = $("all-runs-list");
-  const moreBtn = $("btn-load-more-runs");
-  if (!append && listEl) {
-    listEl.innerHTML = '<div class="runs-empty">正在載入全部執行記錄…</div>';
-  }
-  if (moreBtn) {
-    moreBtn.disabled = true;
-    moreBtn.textContent = "載入中…";
+  if (listEl) {
+    listEl.innerHTML = '<div class="runs-empty">正在載入執行記錄…</div>';
   }
   try {
-    const offset = append ? state.allRuns.items.length : 0;
+    const offset = (targetPage - 1) * pageSize;
     const filter = state.allRuns.filter;
-    const qs = new URLSearchParams({ limit: "50", offset: String(offset) });
+    const qs = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
     if (filter === "playbook" || filter === "chat") qs.set("trigger_type", filter);
     const res = await api(`/api/tenants/${state.activeSlug}/runs?${qs.toString()}`);
     state.allRuns.total = Number(res.total || 0);
-    state.allRuns.items = append ? state.allRuns.items.concat(res.runs || []) : res.runs || [];
+    state.allRuns.page = targetPage;
+    state.allRuns.items = res.runs || [];
     renderAllRunsView();
+    $("view-runs")?.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (err) {
-    if (listEl && !append) {
+    if (listEl) {
       listEl.innerHTML = `<div class="runs-empty">載入失敗：${escapeHtml(err.message)}</div>`;
     }
     showToast(`無法載入執行記錄：${err.message}`);
   } finally {
     state.allRuns.loading = false;
-    if (moreBtn) {
-      moreBtn.disabled = false;
-      moreBtn.textContent = "載入更多執行記錄";
-    }
   }
 }
 
 function renderAllRunsView() {
   const items = state.allRuns.items || [];
   const total = state.allRuns.total || 0;
+  const pageSize = state.allRuns.pageSize || 15;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(state.allRuns.page || 1, totalPages);
   const subtitle = $("all-runs-subtitle");
   if (subtitle) {
-    subtitle.textContent = `共 ${total} 筆歷史執行記錄（現正顯示 ${items.length} 筆）；點擊任一項目即可返回首頁查閱完整簡報。`;
+    subtitle.textContent = "每頁顯示 15 筆歷史執行記錄；點擊任一項目即可返回首頁查閱完整簡報。";
   }
   const el = $("all-runs-list");
   if (!el) return;
@@ -1244,10 +1249,18 @@ function renderAllRunsView() {
     });
   }
 
-  const moreWrap = $("all-runs-more-wrap");
-  if (moreWrap) {
-    moreWrap.classList.toggle("hidden", items.length >= total);
+  const pagWrap = $("all-runs-pagination");
+  const prevBtn = $("btn-runs-prev");
+  const nextBtn = $("btn-runs-next");
+  const indicator = $("runs-page-indicator");
+  if (pagWrap) {
+    pagWrap.classList.toggle("hidden", totalPages <= 1);
   }
+  if (indicator) {
+    indicator.textContent = `第 ${page} / ${totalPages} 頁`;
+  }
+  if (prevBtn) prevBtn.disabled = page <= 1;
+  if (nextBtn) nextBtn.disabled = page >= totalPages;
 }
 
 function renderApprovals() {

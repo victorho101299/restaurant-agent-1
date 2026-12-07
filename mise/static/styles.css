@@ -1623,7 +1623,7 @@ body.modal-open {
 .runs-panel-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   padding: 10px 14px 12px;
   border-top: 1px solid var(--border-hairline);
@@ -1645,10 +1645,13 @@ body.modal-open {
   word-break: break-word;
 }
 
-.runs-more-wrap {
+.runs-pagination {
   display: flex;
+  align-items: center;
   justify-content: center;
-  padding-top: 4px;
+  gap: 14px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
 }
 
 /* ==========================================================================
