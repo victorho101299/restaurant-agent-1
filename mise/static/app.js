@@ -51,6 +51,22 @@ const state = {
     requestSeq: 0,
     loading: false,
   },
+  drawerOpen: false,
+  closingDrawerViaHistory: false,
+  mobileQuickSheetOpen: false,
+  agentBusy: false,
+  pendingChatTurn: null,
+  voice: {
+    active: false,
+    mode: null, // "speech" | "recorder"
+    lang: "zh-HK", // "zh-HK" | "zh-CN" | "en-US"
+    targetInputId: null,
+    baseText: "",
+    recognition: null,
+    mediaRecorder: null,
+    chunks: [],
+    stream: null,
+  },
 };
 
 const $ = (id) => document.getElementById(id);
@@ -283,14 +299,325 @@ function closeOnboardModal() {
 }
 
 /* --------------------------------------------------------------------------
+ * 手機滑出導覽抽屜、快捷劇本面板與語音輸入控制器
+ * -------------------------------------------------------------------------- */
+
+function hideMobileDrawerDom() {
+  state.drawerOpen = false;
+  document.body.classList.remove("drawer-open");
+  $("mobile-drawer-backdrop")?.classList.add("hidden");
+  $("btn-mobile-menu")?.setAttribute("aria-expanded", "false");
+}
+
+function openMobileDrawer() {
+  if (state.drawerOpen) return;
+  setMobileQuickSheet(false);
+  state.drawerOpen = true;
+  $("mobile-drawer-backdrop")?.classList.remove("hidden");
+  document.body.classList.add("drawer-open");
+  $("btn-mobile-menu")?.setAttribute("aria-expanded", "true");
+  if (window.history.state?.drawer !== "nav") {
+    const nextState = { ...(window.history.state || {}), drawer: "nav" };
+    window.history.pushState(nextState, "", window.location.pathname + window.location.search);
+  }
+}
+
+function closeMobileDrawer() {
+  const hadHistoryEntry = window.history.state?.drawer === "nav";
+  hideMobileDrawerDom();
+  if (hadHistoryEntry) {
+    state.closingDrawerViaHistory = true;
+    window.history.back();
+  }
+}
+
+function setMobileQuickSheet(open) {
+  state.mobileQuickSheetOpen = Boolean(open);
+  const sheet = $("mobile-quick-sheet");
+  const btn = $("btn-mobile-quick-sheet");
+  if (sheet) sheet.classList.toggle("hidden", !state.mobileQuickSheetOpen);
+  if (btn) {
+    btn.classList.toggle("active", state.mobileQuickSheetOpen);
+    btn.setAttribute("aria-expanded", state.mobileQuickSheetOpen ? "true" : "false");
+  }
+}
+
+function resizeMobileChatInput() {
+  const el = $("mobile-chat-input");
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = `${Math.min(el.scrollHeight, 118)}px`;
+  syncMobileSendButton();
+}
+
+function syncMobileSendButton() {
+  const sendBtn = $("btn-mobile-send");
+  const input = $("mobile-chat-input");
+  if (!sendBtn || !input) return;
+  sendBtn.disabled = state.agentBusy || !input.value.trim();
+}
+
+const VOICE_LANGS = [
+  { code: "zh-HK", short: "粵", label: "粵語" },
+  { code: "zh-CN", short: "普", label: "普通話" },
+  { code: "en-US", short: "EN", label: "English" },
+];
+
+function getVoiceLangInfo(code = state.voice.lang) {
+  return VOICE_LANGS.find((l) => l.code === code) || VOICE_LANGS[0];
+}
+
+function cycleVoiceLang() {
+  const idx = VOICE_LANGS.findIndex((l) => l.code === state.voice.lang);
+  const next = VOICE_LANGS[(idx + 1) % VOICE_LANGS.length];
+  state.voice.lang = next.code;
+  updateVoiceUi();
+  showToast(`語音識別語言已切換為「${next.label}」。`);
+  if (state.voice.active) {
+    const targetId = state.voice.targetInputId || "mobile-chat-input";
+    stopVoiceInput({ silent: true });
+    toggleVoiceInput(targetId);
+  }
+}
+
+function updateVoiceUi() {
+  const langInfo = getVoiceLangInfo();
+  const langBtn = $("btn-mobile-voice-lang");
+  if (langBtn) {
+    langBtn.textContent = langInfo.short;
+    langBtn.title = `語音語言：${langInfo.label}（點擊切換）`;
+  }
+  const mobileMic = $("btn-mobile-voice");
+  const desktopMic = $("btn-desktop-voice");
+  const desktopLabel = $("desktop-voice-label");
+  const voiceBar = $("mobile-voice-bar");
+  const voiceStatus = $("mobile-voice-status");
+
+  const mobileActive = state.voice.active && state.voice.targetInputId === "mobile-chat-input";
+  const desktopActive = state.voice.active && state.voice.targetInputId === "agent-prompt-input";
+
+  if (mobileMic) mobileMic.classList.toggle("is-recording", mobileActive);
+  if (desktopMic) desktopMic.classList.toggle("is-recording", desktopActive);
+  if (desktopLabel) desktopLabel.textContent = desktopActive ? "聆聽中…" : "語音";
+  if (voiceBar) voiceBar.classList.toggle("hidden", !mobileActive);
+  if (voiceStatus) {
+    voiceStatus.textContent =
+      state.voice.mode === "recorder"
+        ? `正在錄音（${langInfo.label}）…完成後點擊停止`
+        : `正在聆聽（${langInfo.label}）…`;
+  }
+}
+
+function applyVoiceTranscript(targetInputId, baseText, spokenText) {
+  const input = $(targetInputId);
+  if (!input) return;
+  const cleanBase = String(baseText || "").trim();
+  const cleanSpoken = String(spokenText || "").trim();
+  if (!cleanSpoken) return;
+  const joiner = cleanBase && /[a-zA-Z0-9]$/.test(cleanBase) && /^[a-zA-Z0-9]/.test(cleanSpoken) ? " " : "";
+  input.value = cleanBase ? `${cleanBase}${joiner}${cleanSpoken}` : cleanSpoken;
+  if (targetInputId === "mobile-chat-input") {
+    resizeMobileChatInput();
+  }
+}
+
+function stopVoiceInput({ silent = false } = {}) {
+  if (state.voice.recognition) {
+    try {
+      state.voice.recognition.onresult = null;
+      state.voice.recognition.onerror = null;
+      state.voice.recognition.onend = null;
+      state.voice.recognition.stop();
+    } catch {
+      // ignore
+    }
+    state.voice.recognition = null;
+  }
+  if (state.voice.mediaRecorder && state.voice.mediaRecorder.state !== "inactive") {
+    try {
+      if (silent) {
+        state.voice.mediaRecorder.onstop = null;
+      }
+      state.voice.mediaRecorder.stop();
+    } catch {
+      // ignore
+    }
+  }
+  if (silent && state.voice.stream) {
+    state.voice.stream.getTracks().forEach((t) => t.stop());
+    state.voice.stream = null;
+    state.voice.mediaRecorder = null;
+    state.voice.chunks = [];
+  }
+  state.voice.active = false;
+  state.voice.mode = null;
+  state.voice.targetInputId = null;
+  updateVoiceUi();
+}
+
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || "");
+      const idx = res.indexOf(",");
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error("音訊讀取失敗"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function startFallbackAudioRecording(targetInputId) {
+  if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+    showToast("此瀏覽器暫不支援內置語音識別，您可直接使用手機鍵盤的咪高峰語音輸入。");
+    return;
+  }
+  if (!state.health?.voice_transcription_available) {
+    showToast("此瀏覽器暫不支援 Web Speech 語音識別，您可直接點擊手機鍵盤咪高峰講廣東話。");
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const preferredTypes = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"];
+    const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported?.(t)) || "";
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    const chunks = [];
+    const baseText = $(targetInputId)?.value || "";
+    const lang = state.voice.lang;
+
+    state.voice.active = true;
+    state.voice.mode = "recorder";
+    state.voice.targetInputId = targetInputId;
+    state.voice.baseText = baseText;
+    state.voice.stream = stream;
+    state.voice.mediaRecorder = recorder;
+    state.voice.chunks = chunks;
+    updateVoiceUi();
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((t) => t.stop());
+      state.voice.stream = null;
+      state.voice.mediaRecorder = null;
+      state.voice.active = false;
+      state.voice.mode = null;
+      state.voice.targetInputId = null;
+      updateVoiceUi();
+
+      if (!chunks.length || !state.activeSlug) return;
+      const finalMime = recorder.mimeType || mimeType || "audio/webm";
+      const blob = new Blob(chunks, { type: finalMime });
+      showToast("正在轉錄語音指令…");
+      try {
+        const audioBase64 = await blobToBase64(blob);
+        const res = await api(`/api/tenants/${state.activeSlug}/agent/transcribe`, {
+          method: "POST",
+          body: JSON.stringify({ audio_base64: audioBase64, mime_type: finalMime, language: lang }),
+        });
+        if (res.transcript) {
+          applyVoiceTranscript(targetInputId, baseText, res.transcript);
+          $(targetInputId)?.focus();
+          showToast("語音轉錄完成，可直接確認並發送。");
+        } else {
+          showToast("未能辨識語音內容，請再試一次。");
+        }
+      } catch (err) {
+        showToast(`語音轉錄失敗：${err.message}`);
+      }
+    };
+    recorder.start();
+  } catch (err) {
+    stopVoiceInput({ silent: true });
+    showToast(err?.name === "NotAllowedError" ? "請允許瀏覽器存取咪高峰權限以使用語音輸入。" : `無法開啟咪高峰：${err.message}`);
+  }
+}
+
+async function toggleVoiceInput(targetInputId) {
+  if (state.voice.active) {
+    if (state.voice.mode === "recorder" && state.voice.mediaRecorder?.state === "recording") {
+      // Trigger onstop transcription
+      stopVoiceInput({ silent: false });
+      return;
+    }
+    const sameTarget = state.voice.targetInputId === targetInputId;
+    stopVoiceInput({ silent: true });
+    if (sameTarget) return;
+  }
+
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRec) {
+    await startFallbackAudioRecording(targetInputId);
+    return;
+  }
+
+  const input = $(targetInputId);
+  const baseText = input ? input.value : "";
+  const recognition = new SpeechRec();
+  recognition.lang = state.voice.lang;
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.maxAlternatives = 1;
+
+  state.voice.active = true;
+  state.voice.mode = "speech";
+  state.voice.targetInputId = targetInputId;
+  state.voice.baseText = baseText;
+  state.voice.recognition = recognition;
+  updateVoiceUi();
+
+  recognition.onresult = (event) => {
+    let combined = "";
+    for (let i = 0; i < event.results.length; i += 1) {
+      combined += event.results[i][0]?.transcript || "";
+    }
+    applyVoiceTranscript(targetInputId, baseText, combined);
+  };
+
+  recognition.onerror = (event) => {
+    const code = event?.error || "";
+    stopVoiceInput({ silent: true });
+    if (code === "not-allowed" || code === "service-not-allowed") {
+      showToast("請允許瀏覽器存取咪高峰權限以使用語音輸入。");
+    } else if (code === "no-speech") {
+      showToast("未偵測到語音，請再按咪高峰說話。");
+    } else if (code !== "aborted") {
+      showToast(`語音識別暫時無法使用（${code || "錯誤"}），請重試或使用鍵盤語音。`);
+    }
+  };
+
+  recognition.onend = () => {
+    if (state.voice.recognition === recognition) {
+      state.voice.active = false;
+      state.voice.mode = null;
+      state.voice.targetInputId = null;
+      state.voice.recognition = null;
+      updateVoiceUi();
+      $(targetInputId)?.focus();
+    }
+  };
+
+  try {
+    recognition.start();
+  } catch (err) {
+    stopVoiceInput({ silent: true });
+    showToast(`無法啟動語音識別：${err.message}`);
+  }
+}
+
+/* --------------------------------------------------------------------------
  * 啟動與認證流程
  * -------------------------------------------------------------------------- */
 
 async function init() {
   bindEvents();
-  if (window.history.state?.modal === "onboard") {
+  updateVoiceUi();
+  if (window.history.state?.modal === "onboard" || window.history.state?.drawer === "nav") {
     const cleaned = { ...(window.history.state || {}) };
     delete cleaned.modal;
+    delete cleaned.drawer;
     window.history.replaceState(cleaned, "", window.location.pathname + window.location.search);
   }
   window.addEventListener("popstate", () => {
@@ -299,16 +626,29 @@ async function init() {
       hideOnboardModalDom();
       return;
     }
+    if (state.closingDrawerViaHistory) {
+      state.closingDrawerViaHistory = false;
+      hideMobileDrawerDom();
+      return;
+    }
     if (state.onboardModalOpen) {
       hideOnboardModalDom();
       return;
     }
+    if (state.drawerOpen) {
+      hideMobileDrawerDom();
+      return;
+    }
     hideOnboardModalDom();
+    hideMobileDrawerDom();
     bootstrapForCurrentRoute();
   });
   window.addEventListener("pageshow", () => {
     if (window.history.state?.modal !== "onboard") {
       hideOnboardModalDom();
+    }
+    if (window.history.state?.drawer !== "nav") {
+      hideMobileDrawerDom();
     }
   });
   await bootstrapForCurrentRoute();
@@ -501,6 +841,11 @@ async function loadDemoDirectory() {
 }
 
 function resetWorkspaceUiState({ clearDom = false } = {}) {
+  // Stop active voice recording & close mobile drawer / quick sheet
+  stopVoiceInput({ silent: true });
+  hideMobileDrawerDom();
+  setMobileQuickSheet(false);
+
   // Collapse <details> panels (e.g. 近期執行記錄 & any expanded tool traces)
   const recentPanel = $("recent-runs-panel");
   if (recentPanel) {
@@ -524,9 +869,14 @@ function resetWorkspaceUiState({ clearDom = false } = {}) {
   const policyMsg = $("policy-save-msg");
   if (policyMsg) policyMsg.textContent = "";
 
-  // Reset unsent prompt & runs search inputs
+  // Reset unsent prompt, mobile chat input & runs search inputs
   const promptInput = $("agent-prompt-input");
   if (promptInput) promptInput.value = "";
+  const mobileChatInput = $("mobile-chat-input");
+  if (mobileChatInput) {
+    mobileChatInput.value = "";
+    mobileChatInput.style.height = "auto";
+  }
   const runsSearchInput = $("all-runs-search-input");
   if (runsSearchInput) runsSearchInput.value = "";
   $("btn-runs-search-clear")?.classList.add("hidden");
@@ -536,6 +886,8 @@ function resetWorkspaceUiState({ clearDom = false } = {}) {
   state.approvalFilter = "pending";
   state.selectedRunId = null;
   state.selectedRunOverride = null;
+  state.pendingChatTurn = null;
+  state.agentBusy = false;
   state.rosterMobileDay = "";
   state.rosterMobileMode = "day";
   state.shiftComposer = {
@@ -568,6 +920,7 @@ function resetWorkspaceUiState({ clearDom = false } = {}) {
     requestSeq: (state.allRuns?.requestSeq || 0) + 1,
     loading: false,
   };
+  syncMobileSendButton();
 
   // Sync tab & filter pill active classes back to clean defaults
   document.querySelectorAll(".subtab-btn").forEach((b) => {
@@ -585,7 +938,11 @@ function resetWorkspaceUiState({ clearDom = false } = {}) {
 
   // Clear previously rendered tenant content on logout so zero stale data lingers
   if (clearDom) {
+    document.body.classList.remove("mobile-chat-active", "mobile-ops-active");
     [
+      "mobile-chat-thread",
+      "mobile-playbook-cards",
+      "mobile-quick-chips",
       "active-run-output",
       "active-run-override",
       "active-run-actions",
@@ -692,13 +1049,58 @@ async function loadWorkspace(slug) {
  * 視圖切換與事件綁定
  * -------------------------------------------------------------------------- */
 
+function updateMobileChrome() {
+  const viewName = state.view;
+  const tenant = state.workspace?.tenant;
+  const pendingCount = (state.workspace?.approvals || []).filter((a) => a.status === "pending").length;
+  const modeLabel = tenant ? labelOf("autonomy", tenant.autonomy_mode) : "";
+
+  document.body.classList.toggle("mobile-chat-active", viewName === "agent");
+  document.body.classList.toggle("mobile-ops-active", viewName === "operations");
+
+  const titleEl = $("mobile-topbar-title");
+  const subEl = $("mobile-topbar-sub");
+  if (titleEl && subEl) {
+    if (viewName === "founder") {
+      titleEl.textContent = "創辦人總控台";
+      subEl.textContent = "10–25 間香港合作餐廳";
+    } else if (viewName === "agent") {
+      titleEl.textContent = tenant ? tenant.name : "備膳智腦";
+      subEl.textContent = modeLabel ? `備膳智腦 · ${modeLabel}` : "AI 營運助手";
+    } else {
+      const viewTitles = {
+        approvals: "老闆審批隊列",
+        operations: "四大業務中心",
+        runs: "全部執行記錄",
+        policy: "風控護欄與審計",
+      };
+      titleEl.textContent = viewTitles[viewName] || "備膳智腦";
+      subEl.textContent = tenant ? tenant.name : "";
+    }
+  }
+
+  $("mobile-menu-dot")?.classList.toggle("hidden", pendingCount === 0);
+
+  const aprBtn = $("btn-mobile-approvals-shortcut");
+  if (aprBtn) {
+    aprBtn.textContent = `待批 ${pendingCount}`;
+    aprBtn.classList.toggle("hidden", !(viewName === "agent" && pendingCount > 0));
+  }
+
+  const backChatBtn = $("btn-mobile-back-chat");
+  if (backChatBtn) {
+    backChatBtn.classList.toggle("hidden", viewName === "agent" || !state.workspace);
+  }
+}
+
 function switchView(viewName) {
   if (viewName === "founder" && state.user?.role !== "founder") return;
   hideOnboardModalDom();
+  if (state.drawerOpen) closeMobileDrawer();
+  setMobileQuickSheet(false);
   state.view = viewName;
-  const activeNavKey = viewName === "runs" ? "agent" : viewName;
   document.querySelectorAll(".nav-btn").forEach((b) => {
-    b.classList.toggle("active", b.dataset.view === activeNavKey);
+    b.classList.toggle("active", b.dataset.view === viewName);
   });
   document.querySelectorAll(".view-panel").forEach((p) => p.classList.add("hidden"));
   $(`view-${viewName}`).classList.remove("hidden");
@@ -723,6 +1125,14 @@ function switchView(viewName) {
     navigateTo(`/r/${state.workspace.tenant.slug}`, true);
     renderHeader();
   }
+
+  updateMobileChrome();
+
+  if (viewName === "agent" && window.innerWidth <= 768) {
+    requestAnimationFrame(() => scrollMobileChatToBottom(false));
+  } else {
+    window.scrollTo({ top: 0, behavior: "auto" });
+  }
 }
 
 function openOperationsTab(tabName) {
@@ -738,9 +1148,10 @@ function openOperationsTab(tabName) {
 
 function focusFrontPageAgent() {
   switchView("agent");
-  const input = $("agent-prompt-input");
+  const isMobile = window.innerWidth <= 768;
+  const input = $(isMobile ? "mobile-chat-input" : "agent-prompt-input");
   if (input) {
-    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (!isMobile) input.scrollIntoView({ behavior: "smooth", block: "center" });
     input.focus();
   }
 }
@@ -833,8 +1244,59 @@ function bindEvents() {
       if (target !== "founder" && state.user?.role === "founder" && !state.workspace && state.activeSlug) {
         await loadWorkspace(state.activeSlug);
       }
-      switchView(target);
+      if (target === "runs") {
+        await openAllRunsView();
+      } else {
+        switchView(target);
+      }
     });
+  });
+
+  // Mobile Top Bar & Slide-Out Hamburger Drawer controls
+  $("btn-mobile-menu")?.addEventListener("click", () => {
+    if (state.drawerOpen) closeMobileDrawer();
+    else openMobileDrawer();
+  });
+  $("btn-mobile-drawer-close")?.addEventListener("click", closeMobileDrawer);
+  $("mobile-drawer-backdrop")?.addEventListener("click", closeMobileDrawer);
+  $("btn-mobile-approvals-shortcut")?.addEventListener("click", () => switchView("approvals"));
+  $("btn-mobile-back-chat")?.addEventListener("click", () => switchView("agent"));
+
+  // Mobile Collapsible ⚡ Playbooks & Quick-Schedule Sheet
+  $("btn-mobile-quick-sheet")?.addEventListener("click", () => {
+    setMobileQuickSheet(!state.mobileQuickSheetOpen);
+  });
+  $("btn-close-quick-sheet")?.addEventListener("click", () => setMobileQuickSheet(false));
+
+  // Voice Input Controls (Mobile + Desktop)
+  $("btn-mobile-voice-lang")?.addEventListener("click", cycleVoiceLang);
+  $("btn-mobile-voice")?.addEventListener("click", () => toggleVoiceInput("mobile-chat-input"));
+  $("btn-mobile-voice-stop")?.addEventListener("click", () => {
+    if (state.voice.mode === "recorder") stopVoiceInput({ silent: false });
+    else stopVoiceInput({ silent: true });
+  });
+  $("btn-desktop-voice")?.addEventListener("click", () => toggleVoiceInput("agent-prompt-input"));
+
+  // Mobile Floating Composer Card
+  $("mobile-chat-input")?.addEventListener("input", resizeMobileChatInput);
+  $("mobile-chat-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && window.innerWidth > 768) {
+      e.preventDefault();
+      $("mobile-chat-form")?.requestSubmit();
+    }
+  });
+  $("mobile-chat-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const input = $("mobile-chat-input");
+    const prompt = (input?.value || "").trim();
+    if (!prompt) return;
+    if (state.voice.active) stopVoiceInput({ silent: true });
+    if (input) {
+      input.value = "";
+      input.style.height = "auto";
+    }
+    syncMobileSendButton();
+    await submitAgentPrompt(prompt);
   });
 
   $("tenant-select").addEventListener("change", async (e) => {
@@ -912,41 +1374,12 @@ function bindEvents() {
 
   $("agent-chat-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const prompt = $("agent-prompt-input").value.trim();
-    if (!prompt || !state.activeSlug) return;
-    const btn = $("btn-send-prompt");
-    btn.disabled = true;
-    btn.textContent = "推理執行中…";
-    try {
-      const res = await api(`/api/tenants/${state.activeSlug}/agent/chat`, {
-        method: "POST",
-        body: JSON.stringify({ prompt }),
-      });
-      $("agent-prompt-input").value = "";
-      if (Array.isArray(res.run?.updated_shift_dates) && res.run.updated_shift_dates.length > 0) {
-        state.rosterMobileDay = res.run.updated_shift_dates[0];
-      }
-      await loadWorkspace(state.activeSlug);
-      await refreshFounder();
-      state.selectedRunId = res.run.id;
-      renderActiveRun();
-      renderRecentRuns();
-      const pendingGuarded = Number(res.run?.approvals_pending_count || res.run?.approvals_created || 0);
-      const updatedDates = Array.isArray(res.run?.updated_shift_dates) ? res.run.updated_shift_dates : [];
-      if (pendingGuarded > 0) {
-        showToast(`觸發風控護欄（${pendingGuarded} 項），請於簡報下方確認「授權覆寫並立即執行」或駁回。`);
-        $("active-run-override")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      } else if (updatedDates.length > 0) {
-        showToast(`更表已即時更新（${updatedDates.join("、")}），工時與看板已同步。`);
-      } else {
-        showToast("執行完成，更表及各業務看板已同步更新。");
-      }
-    } catch (err) {
-      showToast(`執行失敗：${err.message}`);
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "發送指令";
-    }
+    const input = $("agent-prompt-input");
+    const prompt = (input?.value || "").trim();
+    if (!prompt) return;
+    if (state.voice.active) stopVoiceInput({ silent: true });
+    if (input) input.value = "";
+    await submitAgentPrompt(prompt);
   });
 
   document.querySelectorAll("[data-approval-filter]").forEach((btn) => {
@@ -1004,7 +1437,11 @@ function bindEvents() {
     if (e.target === $("onboard-modal")) closeOnboardModal();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && state.onboardModalOpen) closeOnboardModal();
+    if (e.key === "Escape") {
+      if (state.onboardModalOpen) closeOnboardModal();
+      else if (state.drawerOpen) closeMobileDrawer();
+      else if (state.mobileQuickSheetOpen) setMobileQuickSheet(false);
+    }
   });
 
   $("onboard-form").addEventListener("submit", async (e) => {
@@ -1066,11 +1503,81 @@ function bindEvents() {
   });
 }
 
+async function submitAgentPrompt(rawPrompt) {
+  const prompt = String(rawPrompt || "").trim();
+  if (!prompt || !state.activeSlug || state.agentBusy) return;
+  setMobileQuickSheet(false);
+  state.agentBusy = true;
+  state.pendingChatTurn = {
+    prompt,
+    isPlaybook: false,
+    timeLabel: new Date().toTimeString().slice(0, 5),
+  };
+  const desktopBtn = $("btn-send-prompt");
+  if (desktopBtn) {
+    desktopBtn.disabled = true;
+    desktopBtn.textContent = "推理執行中…";
+  }
+  syncMobileSendButton();
+  renderMobileChat({ scrollToBottom: true });
+
+  try {
+    const res = await api(`/api/tenants/${state.activeSlug}/agent/chat`, {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    });
+    if (Array.isArray(res.run?.updated_shift_dates) && res.run.updated_shift_dates.length > 0) {
+      state.rosterMobileDay = res.run.updated_shift_dates[0];
+    }
+    state.pendingChatTurn = null;
+    await loadWorkspace(state.activeSlug);
+    await refreshFounder();
+    state.selectedRunId = res.run.id;
+    renderActiveRun();
+    renderRecentRuns();
+    renderMobileChat({ scrollToBottom: true });
+    const pendingGuarded = Number(res.run?.approvals_pending_count || res.run?.approvals_created || 0);
+    const updatedDates = Array.isArray(res.run?.updated_shift_dates) ? res.run.updated_shift_dates : [];
+    if (pendingGuarded > 0) {
+      showToast(`觸發風控護欄（${pendingGuarded} 項），請直接確認「授權覆寫並立即執行」或駁回。`);
+      if (window.innerWidth > 768) {
+        $("active-run-override")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    } else if (updatedDates.length > 0) {
+      showToast(`更表已即時更新（${updatedDates.join("、")}），工時與看板已同步。`);
+    } else {
+      showToast("執行完成，更表及各業務看板已同步更新。");
+    }
+  } catch (err) {
+    state.pendingChatTurn = null;
+    renderMobileChat({ scrollToBottom: false });
+    showToast(`執行失敗：${err.message}`);
+  } finally {
+    state.agentBusy = false;
+    if (desktopBtn) {
+      desktopBtn.disabled = false;
+      desktopBtn.textContent = "發送指令";
+    }
+    syncMobileSendButton();
+  }
+}
+
 async function triggerPlaybook(playbookId) {
-  if (!state.activeSlug) return;
-  const pbButtons = document.querySelectorAll(".playbook-btn");
+  if (!state.activeSlug || state.agentBusy) return;
+  setMobileQuickSheet(false);
+  state.agentBusy = true;
+  const pbName = labelOf("playbookName", playbookId);
+  state.pendingChatTurn = {
+    prompt: `執行定時劇本：${pbName}`,
+    isPlaybook: true,
+    timeLabel: new Date().toTimeString().slice(0, 5),
+  };
+  const pbButtons = document.querySelectorAll(".playbook-btn, .mobile-pb-card, .mobile-starter-card");
   pbButtons.forEach((b) => (b.disabled = true));
-  showToast(`正在執行「${labelOf("playbookName", playbookId)}」…`);
+  syncMobileSendButton();
+  if (state.view !== "agent") switchView("agent");
+  renderMobileChat({ scrollToBottom: true });
+  showToast(`正在執行「${pbName}」…`);
   try {
     const res = await api(`/api/tenants/${state.activeSlug}/agent/playbook`, {
       method: "POST",
@@ -1079,22 +1586,28 @@ async function triggerPlaybook(playbookId) {
     if (Array.isArray(res.run?.updated_shift_dates) && res.run.updated_shift_dates.length > 0) {
       state.rosterMobileDay = res.run.updated_shift_dates[0];
     }
+    state.pendingChatTurn = null;
     await loadWorkspace(state.activeSlug);
     await refreshFounder();
     state.selectedRunId = res.run.id;
     switchView("agent");
     renderActiveRun();
     renderRecentRuns();
+    renderMobileChat({ scrollToBottom: true });
     const pendingGuarded = Number(res.run?.approvals_pending_count || res.run?.approvals_created || 0);
     showToast(
       pendingGuarded > 0
-        ? `劇本完成，觸發 ${pendingGuarded} 項護欄攔截，請於簡報下方直接批核覆寫。`
+        ? `劇本完成，觸發 ${pendingGuarded} 項護欄攔截，請直接確認授權覆寫。`
         : "劇本完成，更表及各業務看板已同步更新。"
     );
   } catch (err) {
+    state.pendingChatTurn = null;
+    renderMobileChat({ scrollToBottom: false });
     showToast(`劇本執行失敗：${err.message}`);
   } finally {
+    state.agentBusy = false;
     pbButtons.forEach((b) => (b.disabled = false));
+    syncMobileSendButton();
   }
 }
 
@@ -1131,6 +1644,7 @@ function renderPlaybookButtons() {
   container.querySelectorAll(".playbook-btn").forEach((btn) => {
     btn.addEventListener("click", () => triggerPlaybook(btn.dataset.pb));
   });
+  renderMobileQuickSheet();
 }
 
 function renderHeader() {
@@ -1143,61 +1657,360 @@ function renderHeader() {
   $("owner-restaurant-name").textContent = t.name;
   $("owner-restaurant-meta").textContent = `${t.concept} · ${t.city}`;
   $("active-policy-badge").textContent = `${modeLabel} · 免批 ≤ ${fmtMoneyInt(t.auto_approve_po_limit)}`;
+  updateMobileChrome();
+}
+
+function getDynamicScheduleChipDefs() {
+  const staff = state.workspace?.scheduling?.staff || [];
+  if (!staff.length) {
+    return [
+      { label: "新增明日午市待補班次", prompt: "新增明日午市樓面侍應待補班次 11:00-15:00" },
+      { label: "查閱本週 7 日更表", prompt: "查看本週 7 日更表及所有待補空缺" },
+    ];
+  }
+  const byName = (n) => staff.find((m) => m.name === n);
+  const chow = byName("周浩然");
+  const chan = byName("陳嘉儀");
+  const wong = byName("王偉文");
+  if (chow && chan && wong) {
+    return [
+      { label: "安排周浩然明日午市樓面", prompt: "幫我安排周浩然明日午市做樓面侍應 11:00-15:00" },
+      { label: "將明日晚市樓面改由陳嘉儀當值", prompt: "將明日晚市樓面侍應改由陳嘉儀當值" },
+      { label: "安排王偉文明日晚市炒鍋（OT審批）", prompt: "幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00" },
+    ];
+  }
+  const chips = [];
+  const sorted = [...staff].sort((a, b) => a.hours_scheduled_this_week - b.hours_scheduled_this_week);
+  const first = sorted[0];
+  const second = sorted[1] || first;
+  const nearOt = [...staff].sort((a, b) => b.hours_scheduled_this_week - a.hours_scheduled_this_week)[0];
+  chips.push({
+    label: `安排${first.name}明日午市${first.role}`,
+    prompt: `幫我安排${first.name}明日午市做${first.role} 11:00-15:00`,
+  });
+  if (second) {
+    chips.push({
+      label: `將明日晚市${second.role}改由${second.name}當值`,
+      prompt: `將明日晚市${second.role}改由${second.name}當值`,
+    });
+  }
+  if (nearOt && nearOt.id !== first.id) {
+    chips.push({
+      label: `安排${nearOt.name}明日晚市${nearOt.role}`,
+      prompt: `幫我安排${nearOt.name}明日晚市做${nearOt.role} 16:30-23:00`,
+    });
+  }
+  return chips;
 }
 
 function renderDynamicScheduleChips() {
   const wrap = $("schedule-prompt-chips");
   if (!wrap || !state.workspace?.scheduling) return;
-  const staff = state.workspace.scheduling.staff || [];
-  if (!staff.length) {
-    wrap.innerHTML = `
-      <button type="button" class="chip-btn chip-btn-schedule" data-prompt="新增明日午市樓面侍應待補班次 11:00-15:00">新增明日午市待補班次</button>
-      <button type="button" class="chip-btn chip-btn-schedule" data-prompt="查看本週 7 日更表及所有待補空缺">查閱本週 7 日更表</button>
-    `;
-    return;
-  }
-
-  const byName = (n) => staff.find((m) => m.name === n);
-  const chow = byName("周浩然");
-  const chan = byName("陳嘉儀");
-  const wong = byName("王偉文");
-
-  let chips = [];
-  if (chow && chan && wong) {
-    chips = [
-      { label: "安排周浩然明日午市樓面", prompt: "幫我安排周浩然明日午市做樓面侍應 11:00-15:00" },
-      { label: "將明日晚市樓面改由陳嘉儀當值", prompt: "將明日晚市樓面侍應改由陳嘉儀當值" },
-      { label: "安排王偉文明日晚市炒鍋（OT審批）", prompt: "幫我安排王偉文明日晚市做炒鍋師傅 16:30-23:00" },
-    ];
-  } else {
-    const sorted = [...staff].sort((a, b) => a.hours_scheduled_this_week - b.hours_scheduled_this_week);
-    const first = sorted[0];
-    const second = sorted[1] || first;
-    const nearOt = [...staff].sort((a, b) => b.hours_scheduled_this_week - a.hours_scheduled_this_week)[0];
-    chips.push({
-      label: `安排${first.name}明日午市${first.role}`,
-      prompt: `幫我安排${first.name}明日午市做${first.role} 11:00-15:00`,
-    });
-    if (second) {
-      chips.push({
-        label: `將明日晚市${second.role}改由${second.name}當值`,
-        prompt: `將明日晚市${second.role}改由${second.name}當值`,
-      });
-    }
-    if (nearOt && nearOt.id !== first.id) {
-      chips.push({
-        label: `安排${nearOt.name}明日晚市${nearOt.role}`,
-        prompt: `幫我安排${nearOt.name}明日晚市做${nearOt.role} 16:30-23:00`,
-      });
-    }
-  }
-
+  const chips = getDynamicScheduleChipDefs();
   wrap.innerHTML = chips
     .map(
       (c) =>
         `<button type="button" class="chip-btn chip-btn-schedule" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
     )
     .join("");
+  renderMobileQuickSheet();
+}
+
+function renderMobileQuickSheet() {
+  const pbWrap = $("mobile-playbook-cards");
+  if (pbWrap) {
+    pbWrap.innerHTML = (state.playbooks || [])
+      .map(
+        (pb) => `
+        <button type="button" class="mobile-pb-card" data-mobile-pb="${escapeHtml(pb.id)}">
+          <div class="mobile-pb-card-top">
+            <span class="mobile-pb-card-name">${escapeHtml(pb.name)}</span>
+            <span class="mobile-pb-card-cron mono">${escapeHtml(pb.schedule_cron)}</span>
+          </div>
+          <div class="mobile-pb-card-desc">${escapeHtml(pb.description)}</div>
+        </button>`
+      )
+      .join("");
+    pbWrap.querySelectorAll("[data-mobile-pb]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerPlaybook(btn.dataset.mobilePb));
+    });
+  }
+
+  const chipWrap = $("mobile-quick-chips");
+  if (chipWrap) {
+    const opsChips = [
+      { label: "核心成本覆盤", prompt: "覆盤近7日營業額及核心成本率，找出食材和人工利潤漏洞並檢查報損。", schedule: false },
+      { label: "起草叫貨採購單", prompt: "檢查低於安全線的庫存並向最高優先級供應商起草叫貨採購單。", schedule: false },
+      { label: "智能更表補位", prompt: "排查晚市請假及欠人更期，優先按零加班 OT 原則安排員工補位。", schedule: false },
+    ];
+    const schedChips = getDynamicScheduleChipDefs().map((c) => ({ ...c, schedule: true }));
+    chipWrap.innerHTML = [...schedChips, ...opsChips]
+      .map(
+        (c) =>
+          `<button type="button" class="mobile-quick-chip ${c.schedule ? "is-schedule" : ""}" data-mobile-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
+      )
+      .join("");
+    chipWrap.querySelectorAll("[data-mobile-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => submitAgentPrompt(btn.dataset.mobilePrompt));
+    });
+  }
+}
+
+function scrollMobileChatToBottom(smooth = true) {
+  const thread = $("mobile-chat-thread");
+  if (!thread) return;
+  thread.scrollTo({
+    top: thread.scrollHeight,
+    behavior: smooth ? "smooth" : "auto",
+  });
+}
+
+function resolveRunApprovals(run) {
+  const allWorkspaceApprovals = state.workspace?.approvals || [];
+  const wsApprovalById = new Map(allWorkspaceApprovals.map((a) => [a.id, a]));
+  const linked = [];
+  const seen = new Set();
+  for (const stub of run.pending_approvals || []) {
+    if (!stub?.id || seen.has(stub.id)) continue;
+    seen.add(stub.id);
+    const live = wsApprovalById.get(stub.id);
+    linked.push(
+      live || {
+        id: stub.id,
+        title: stub.title,
+        summary: "",
+        policy_reason: stub.policy_reason,
+        estimated_dollar_impact: stub.estimated_dollar_impact || 0,
+        domain: stub.domain || "operations",
+        status: "pending",
+      }
+    );
+  }
+  for (const a of allWorkspaceApprovals) {
+    if (a.run_id === run.id && !seen.has(a.id)) {
+      seen.add(a.id);
+      linked.push(a);
+    }
+  }
+  return linked;
+}
+
+function buildOverrideCardsHtml(approvals, canDecide) {
+  if (!approvals.length) return "";
+  return approvals
+    .map((a) => {
+      const isPending = a.status === "pending";
+      const isExecuted = a.status === "executed" || a.status === "approved";
+      const badgeText = isPending
+        ? "護欄攔截 · 需要老闆授權覆寫"
+        : isExecuted
+          ? "已授權覆寫並執行"
+          : "已駁回";
+      const cardStateCls = isPending ? "is-pending" : isExecuted ? "is-executed" : "is-rejected";
+      const actionRow = isPending
+        ? canDecide
+          ? `<div class="override-card-actions">
+               <button type="button" class="btn btn-approve btn-sm" data-inline-approve="${escapeHtml(a.id)}">✓ 授權覆寫並立即執行</button>
+               <button type="button" class="btn btn-reject btn-sm" data-inline-reject="${escapeHtml(a.id)}">✕ 取消／駁回</button>
+             </div>`
+          : `<div class="muted-text" style="font-size:12px;">創辦人只讀巡檢 · 須由餐廳老闆本人登入後授權覆寫</div>`
+        : `<div class="muted-text" style="font-size:12px;">${
+            isExecuted
+              ? `已由 ${escapeHtml(a.decision_by || "老闆")} 授權執行，更表與看板已即時更新。`
+              : `已由 ${escapeHtml(a.decision_by || "老闆")} 駁回${a.decision_note ? `（${escapeHtml(a.decision_note)}）` : ""}。`
+          }</div>`;
+
+      return `
+        <div class="override-card ${cardStateCls}">
+          <div class="override-card-head">
+            <span class="tag ${isPending ? "warn" : isExecuted ? "ok" : "rejected"}">${badgeText}</span>
+            ${a.estimated_dollar_impact > 0 ? `<span class="mono muted-text" style="font-size:12px;">預估影響 ${fmtMoney(a.estimated_dollar_impact)}</span>` : ""}
+          </div>
+          <div class="override-card-title">${escapeHtml(a.title)}</div>
+          ${a.summary ? `<div class="muted-text" style="font-size:12.5px;">${escapeHtml(a.summary)}</div>` : ""}
+          <div class="override-card-reason"><strong>攔截原因：</strong>${escapeHtml(a.policy_reason)}</div>
+          ${actionRow}
+        </div>`;
+    })
+    .join("");
+}
+
+function renderMobileChat({ scrollToBottom = false } = {}) {
+  const thread = $("mobile-chat-thread");
+  if (!thread || !state.workspace) return;
+
+  const isFounder = state.user?.role === "founder";
+  const canDecide = state.user?.role === "owner" && state.user?.tenant_slug === state.activeSlug;
+  const tenant = state.workspace.tenant;
+  const recentRuns = (state.workspace.runs || []).slice(0, 12).reverse();
+
+  // If user selected an older run from 全部執行記錄, append it cleanly so it's visible on phone
+  const displayRuns = [...recentRuns];
+  if (
+    state.selectedRunOverride &&
+    state.selectedRunOverride.id === state.selectedRunId &&
+    !displayRuns.some((r) => r.id === state.selectedRunOverride.id)
+  ) {
+    displayRuns.push(state.selectedRunOverride);
+  }
+
+  if (!displayRuns.length && !state.pendingChatTurn) {
+    const starterCards = (state.playbooks || [])
+      .slice(0, 4)
+      .map(
+        (pb) => `
+        <button type="button" class="mobile-starter-card" data-starter-pb="${escapeHtml(pb.id)}">
+          <div class="mobile-starter-card-title">${escapeHtml(pb.name)}</div>
+          <div class="mobile-starter-card-desc">${escapeHtml(pb.description)}</div>
+        </button>`
+      )
+      .join("");
+    thread.innerHTML = `
+      <div class="mobile-welcome">
+        <div class="mobile-welcome-emblem" aria-hidden="true">✦</div>
+        <h2 class="mobile-welcome-title">今日想點樣安排「${escapeHtml(tenant.name)}」？</h2>
+        <p class="mobile-welcome-sub">用廣東話打字或按右下角咪高峰講話即可編更、叫貨、覆盤核心成本及管理 OpenRice 口碑。</p>
+        <div class="mobile-starter-grid">${starterCards}</div>
+      </div>
+    `;
+    thread.querySelectorAll("[data-starter-pb]").forEach((btn) => {
+      btn.addEventListener("click", () => triggerPlaybook(btn.dataset.starterPb));
+    });
+    return;
+  }
+
+  const domainLabels = {
+    scheduling: "查看每週更表 →",
+    inventory: "查看庫存／採購單 →",
+    analytics: "查看餐牌毛利 →",
+    guests: "查看食評口碑 →",
+  };
+
+  let html = `
+    <div class="mobile-history-link-row">
+      <button type="button" id="btn-mobile-thread-all-runs" class="mobile-history-pill">查看全部執行記錄與搜尋 →</button>
+    </div>
+  `;
+
+  for (const run of displayRuns) {
+    const isPlaybook = Boolean(run.playbook_name);
+    const userLabel = isPlaybook ? labelOf("playbookName", run.playbook_name) : run.user_prompt;
+    const timeStr = run.created_at ? run.created_at.slice(5, 16).replace("T", " ") : "剛剛";
+    const linkedApprovals = resolveRunApprovals(run);
+    const activePending = linkedApprovals.filter((a) => a.status === "pending");
+    const overrideHtml = buildOverrideCardsHtml(linkedApprovals, canDecide);
+
+    const touched = Array.isArray(run.domains_touched) && run.domains_touched.length ? run.domains_touched : ["scheduling", "inventory"];
+    const pills = [];
+    if (activePending.length > 0) {
+      pills.push(
+        `<button type="button" class="chat-verify-pill is-alert" data-chat-jump-view="approvals">待老闆批核 (${activePending.length})</button>`
+      );
+    }
+    for (const dom of touched.slice(0, 2)) {
+      if (domainLabels[dom]) {
+        pills.push(
+          `<button type="button" class="chat-verify-pill" data-chat-jump-ops="${escapeHtml(dom)}">${domainLabels[dom]}</button>`
+        );
+      }
+    }
+
+    let founderTraceHtml = "";
+    if (isFounder && Array.isArray(run.steps) && run.steps.length) {
+      const toolSteps = run.steps.filter((s) => s.step_type !== "response");
+      if (toolSteps.length) {
+        founderTraceHtml = `
+          <details class="chat-founder-trace">
+            <summary>創辦人工具調用軌跡（${toolSteps.length} 步 · ${run.latency_ms}ms · ${escapeHtml(labelOf("provider", run.provider_used))}）</summary>
+            <div style="margin-top:8px; display:flex; flex-direction:column; gap:6px;">
+              ${toolSteps
+                .map(
+                  (s) => `
+                  <div style="padding:6px 8px; background:var(--bg-canvas); border-radius:6px; border:1px solid var(--border-hairline);">
+                    <div style="display:flex; justify-content:space-between; gap:6px; font-weight:600;">
+                      <span>#${s.step_index} ${escapeHtml(s.tool_name || s.step_type)}</span>
+                      <span class="tag ${escapeHtml(s.policy_decision || "")}">${escapeHtml(labelOf("policyDecision", s.policy_decision, "完成"))}</span>
+                    </div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </details>`;
+      }
+    }
+
+    html += `
+      <article class="chat-turn" data-mobile-run-id="${escapeHtml(run.id)}">
+        <div class="chat-turn-user-wrap">
+          <div class="chat-turn-user">
+            ${isPlaybook ? `<div class="chat-user-kicker">⚡ 定時劇本</div>` : ""}
+            <div>${escapeHtml(userLabel)}</div>
+          </div>
+        </div>
+        <div class="chat-turn-ai">
+          <div class="chat-ai-header">
+            <span class="chat-ai-identity"><span class="mobile-spark" aria-hidden="true">✦</span><span>備膳智腦</span></span>
+            <span class="chat-ai-time mono">${escapeHtml(timeStr)}</span>
+          </div>
+          <div class="chat-ai-prose">${renderMarkdownLite(run.final_response)}</div>
+          ${overrideHtml ? `<div class="override-banner-stack" style="margin-top:6px;">${overrideHtml}</div>` : ""}
+          ${pills.length ? `<div class="chat-ai-actions">${pills.join("")}</div>` : ""}
+          ${founderTraceHtml}
+        </div>
+      </article>
+    `;
+  }
+
+  if (state.pendingChatTurn) {
+    html += `
+      <article class="chat-turn is-pending-turn">
+        <div class="chat-turn-user-wrap">
+          <div class="chat-turn-user">
+            ${state.pendingChatTurn.isPlaybook ? `<div class="chat-user-kicker">⚡ 定時劇本</div>` : ""}
+            <div>${escapeHtml(state.pendingChatTurn.prompt)}</div>
+          </div>
+        </div>
+        <div class="chat-turn-ai">
+          <div class="chat-ai-header">
+            <span class="chat-ai-identity"><span class="mobile-spark" aria-hidden="true">✦</span><span>備膳智腦</span></span>
+            <span class="chat-ai-time mono">${escapeHtml(state.pendingChatTurn.timeLabel)}</span>
+          </div>
+          <div class="chat-thinking">
+            <span class="chat-thinking-spark" aria-hidden="true">✦</span>
+            <span>正在查閱餐廳數據、校驗護欄並執行…</span>
+          </div>
+        </div>
+      </article>
+    `;
+  }
+
+  thread.innerHTML = html;
+
+  $("btn-mobile-thread-all-runs")?.addEventListener("click", () => openAllRunsView());
+  thread.querySelectorAll("[data-chat-jump-view]").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.chatJumpView));
+  });
+  thread.querySelectorAll("[data-chat-jump-ops]").forEach((btn) => {
+    btn.addEventListener("click", () => openOperationsTab(btn.dataset.chatJumpOps));
+  });
+  if (canDecide) {
+    thread.querySelectorAll("[data-inline-approve]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        btn.disabled = true;
+        btn.textContent = "授權執行中…";
+        decideApproval(btn.dataset.inlineApprove, "approve", { skipPrompt: true });
+      });
+    });
+    thread.querySelectorAll("[data-inline-reject]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        decideApproval(btn.dataset.inlineReject, "reject", { skipPrompt: false });
+      });
+    });
+  }
+
+  if (scrollToBottom) {
+    requestAnimationFrame(() => scrollMobileChatToBottom(true));
+  }
 }
 
 function renderAllOwnerViews() {
@@ -1207,9 +2020,11 @@ function renderAllOwnerViews() {
   renderOwnerKpis();
   renderActiveRun();
   renderRecentRuns();
+  renderMobileChat({ scrollToBottom: true });
   renderApprovals();
   renderOperationsHub();
   renderPolicyAndAudit();
+  updateMobileChrome();
 }
 
 function renderOwnerKpis() {
@@ -1247,6 +2062,7 @@ function renderOwnerKpis() {
   const badge = $("nav-pending-badge");
   badge.textContent = String(pendingCount);
   badge.classList.toggle("hidden", pendingCount === 0);
+  updateMobileChrome();
 }
 
 function renderActiveRun() {
@@ -1606,7 +2422,16 @@ function renderAllRunsView() {
         switchView("agent");
         renderActiveRun();
         renderRecentRuns();
-        $("active-run-container")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        renderMobileChat({ scrollToBottom: false });
+        if (window.innerWidth <= 768) {
+          requestAnimationFrame(() => {
+            const turn = document.querySelector(`[data-mobile-run-id="${CSS.escape(chosen.id)}"]`);
+            if (turn) turn.scrollIntoView({ behavior: "smooth", block: "start" });
+            else scrollMobileChatToBottom(true);
+          });
+        } else {
+          $("active-run-container")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
       });
     });
   }

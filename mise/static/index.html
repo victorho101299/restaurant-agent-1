@@ -106,13 +106,35 @@
   <!-- 登入後主工作台（老闆獨立工作台 OR 創辦人控制台）                      -->
   <!-- =================================================================== -->
   <div id="app-shell" class="app-shell hidden">
-    <aside class="sidebar" aria-label="主導覽">
+    <!-- 手機頂部極簡導覽列（僅 ≤ 768px 顯示） -->
+    <header id="mobile-topbar" class="mobile-topbar" aria-label="手機頂部導覽">
+      <button type="button" id="btn-mobile-menu" class="mobile-icon-btn" aria-label="開啟功能選單" aria-expanded="false">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+          <line x1="3" y1="6" x2="21" y2="6" />
+          <line x1="3" y1="12" x2="21" y2="12" />
+          <line x1="3" y1="18" x2="21" y2="18" />
+        </svg>
+        <span id="mobile-menu-dot" class="mobile-badge-dot hidden" aria-hidden="true"></span>
+      </button>
+      <div class="mobile-topbar-title-wrap">
+        <div id="mobile-topbar-title" class="mobile-topbar-title">備膳智腦</div>
+        <div id="mobile-topbar-sub" class="mobile-topbar-sub">AI 營運助手</div>
+      </div>
+      <div class="mobile-topbar-actions">
+        <button type="button" id="btn-mobile-approvals-shortcut" class="mobile-pill-alert hidden" aria-label="前往待批核">待批 0</button>
+        <button type="button" id="btn-mobile-back-chat" class="mobile-pill-chat hidden" aria-label="返回 AI 對話">✦ 對話</button>
+      </div>
+    </header>
+    <div id="mobile-drawer-backdrop" class="mobile-drawer-backdrop hidden" aria-hidden="true"></div>
+
+    <aside id="app-sidebar" class="sidebar" aria-label="主導覽">
       <div class="brand-header">
         <div class="brand-mark" aria-hidden="true">備</div>
-        <div>
+        <div class="brand-title-col">
           <div class="brand-name">備膳智腦</div>
           <div id="sidebar-role-subtitle" class="brand-sub">香港餐飲營運智能體</div>
         </div>
+        <button type="button" id="btn-mobile-drawer-close" class="mobile-drawer-close" aria-label="關閉選單">&times;</button>
       </div>
 
       <!-- 老闆專屬餐廳卡片（對其他餐廳完全不可見） -->
@@ -133,7 +155,7 @@
       <nav id="owner-nav-group" class="nav-group">
         <div id="owner-nav-label" class="eyebrow nav-label">餐廳營運工作台</div>
         <button id="nav-agent" class="nav-btn active" data-view="agent">
-          <span>智能體與定時劇本</span>
+          <span>AI 對話助手</span>
         </button>
         <button id="nav-approvals" class="nav-btn" data-view="approvals">
           <span>老闆審批隊列</span>
@@ -141,6 +163,9 @@
         </button>
         <button id="nav-operations" class="nav-btn" data-view="operations">
           <span>四大業務中心</span>
+        </button>
+        <button id="nav-runs" class="nav-btn" data-view="runs">
+          <span>全部執行記錄</span>
         </button>
         <button id="nav-policy" class="nav-btn" data-view="policy">
           <span>風控護欄與審計</span>
@@ -225,7 +250,73 @@
 
       <!-- 視圖 1：智能體對話與定時劇本 -->
       <section id="view-agent" class="view-panel">
-        <div class="split-layout">
+        <!-- 手機現代 AI 對話介面（Claude / Muse 風格，僅 ≤ 768px 顯示） -->
+        <div id="mobile-chat-stage" class="mobile-chat-stage">
+          <div id="mobile-chat-thread" class="mobile-chat-thread" role="log" aria-live="polite"></div>
+
+          <div id="mobile-quick-sheet" class="mobile-quick-sheet hidden" aria-label="劇本與快捷編更">
+            <div class="mobile-quick-sheet-head">
+              <div class="mobile-quick-sheet-title">
+                <span class="mobile-spark">✦</span>
+                <span>劇本與快捷編更</span>
+              </div>
+              <button type="button" id="btn-close-quick-sheet" class="mobile-sheet-close" aria-label="收起快捷選單">&times;</button>
+            </div>
+            <div class="mobile-quick-sheet-body">
+              <div class="mobile-sheet-section-label">營運定時劇本</div>
+              <div id="mobile-playbook-cards" class="mobile-playbook-grid"></div>
+              <div class="mobile-sheet-section-label">快捷排更與營運指令</div>
+              <div id="mobile-quick-chips" class="mobile-quick-chips"></div>
+            </div>
+          </div>
+
+          <div id="mobile-voice-bar" class="mobile-voice-bar hidden" role="status" aria-live="polite">
+            <div class="mobile-voice-bar-left">
+              <span class="voice-pulse-dot" aria-hidden="true"></span>
+              <span id="mobile-voice-status">正在聆聽（粵語）…</span>
+            </div>
+            <button type="button" id="btn-mobile-voice-stop" class="mobile-voice-stop-btn">停止</button>
+          </div>
+
+          <div class="mobile-composer-dock">
+            <form id="mobile-chat-form" class="mobile-composer-card">
+              <textarea
+                id="mobile-chat-input"
+                class="mobile-composer-input"
+                rows="1"
+                placeholder="問備膳智腦任何店務、排更或庫存…"
+                aria-label="輸入訊息給備膳智腦"
+              ></textarea>
+              <div class="mobile-composer-toolbar">
+                <div class="mobile-composer-tools-left">
+                  <button type="button" id="btn-mobile-quick-sheet" class="mobile-tool-pill" aria-expanded="false">
+                    <span aria-hidden="true">⚡</span>
+                    <span>劇本</span>
+                  </button>
+                  <button type="button" id="btn-mobile-voice-lang" class="mobile-tool-pill mobile-lang-pill" title="切換語音識別語言">粵</button>
+                </div>
+                <div class="mobile-composer-tools-right">
+                  <button type="button" id="btn-mobile-voice" class="mobile-icon-action" aria-label="語音輸入" title="語音輸入">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                      <line x1="12" y1="19" x2="12" y2="22" />
+                    </svg>
+                  </button>
+                  <button type="submit" id="btn-mobile-send" class="mobile-send-btn" aria-label="發送指令">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="12" y1="19" x2="12" y2="5" />
+                      <polyline points="5 12 12 5 19 12" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <!-- 桌面端工作台雙欄佈局（> 768px 顯示） -->
+        <div class="split-layout desktop-agent-layout">
           <div class="primary-column">
             <div class="surface-block">
               <div class="block-head">
@@ -264,7 +355,17 @@
                       </div>
                     </div>
                   </div>
-                  <button type="submit" id="btn-send-prompt" class="btn btn-primary">發送指令</button>
+                  <div class="composer-submit-group">
+                    <button type="button" id="btn-desktop-voice" class="btn btn-secondary voice-btn-desktop" title="廣東話／中文語音輸入">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                        <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                        <line x1="12" y1="19" x2="12" y2="22" />
+                      </svg>
+                      <span id="desktop-voice-label">語音</span>
+                    </button>
+                    <button type="submit" id="btn-send-prompt" class="btn btn-primary">發送指令</button>
+                  </div>
                 </div>
               </form>
             </div>

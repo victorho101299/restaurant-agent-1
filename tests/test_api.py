@@ -369,3 +369,114 @@ def test_list_all_runs_and_recent_12_cap(client):
     assert len(founder_runs["runs"][0]["steps"]) >= 1
 
 
+def test_voice_transcription_endpoint_and_health(client, monkeypatch, tmp_path):
+    """驗證 /api/health 語音轉錄狀態及 /agent/transcribe 認證、租戶隔離、501 回退與 OpenAI/Gemini 模擬轉錄。"""
+    import base64
+    from fastapi.testclient import TestClient
+    import httpx
+    from mise.api.app import create_app
+    from mise.config import Settings
+    from mise.db import Database
+
+    sample_b64 = base64.b64encode(b"RIFF\x00\x00\x00\x00WAVEfmt mock-audio-payload").decode("ascii")
+
+    # 1) 未設定金鑰時：/api/health 回報 voice_transcription_available=False，且端點強制認證 (401)
+    h = client.get("/api/health").json()
+    assert h["voice_transcription_available"] is False
+    assert (
+        client.post(
+            "/api/tenants/wan-chai-bistro/agent/transcribe",
+            json={"audio_base64": sample_b64, "mime_type": "audio/webm", "language": "zh-HK"},
+        ).status_code
+        == 401
+    )
+
+    # 2) 灣仔小館老闆登入：跨店 403、無效編碼 400、未設金鑰 501
+    assert (
+        _login(
+            client,
+            "lin@wanchaibistro.hk",
+            "owner-demo-pass",
+            expected_role="owner",
+            expected_tenant_slug="wan-chai-bistro",
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/tenants/tst-hotpot/agent/transcribe",
+            json={"audio_base64": sample_b64, "mime_type": "audio/webm", "language": "zh-HK"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/tenants/wan-chai-bistro/agent/transcribe",
+            json={"audio_base64": "not-valid-base64!!!", "mime_type": "audio/webm", "language": "zh-HK"},
+        ).status_code
+        == 400
+    )
+    unconfigured = client.post(
+        "/api/tenants/wan-chai-bistro/agent/transcribe",
+        json={"audio_base64": sample_b64, "mime_type": "audio/webm", "language": "zh-HK"},
+    )
+    assert unconfigured.status_code == 501
+
+    # 3) 模擬 OpenAI Whisper 轉錄廣東話指令
+    class _FakeResp:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self._payload
+
+    oai_url = f"sqlite:///{tmp_path / 'oai_voice.db'}"
+    openai_settings = Settings(mise_database_url=oai_url, openai_api_key="sk-test-whisper")
+    openai_db = Database(oai_url)
+    openai_db.create_all()
+    with TestClient(create_app(database=openai_db, settings=openai_settings)) as oai_client:
+        assert oai_client.get("/api/health").json()["voice_transcription_available"] is True
+        assert _login(oai_client, "lin@wanchaibistro.hk", "owner-demo-pass", expected_role="owner").status_code == 200
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *args, **kwargs: _FakeResp({"text": "幫我安排周浩然明日午市做樓面侍應"}),
+        )
+        res = oai_client.post(
+            "/api/tenants/wan-chai-bistro/agent/transcribe",
+            json={"audio_base64": sample_b64, "mime_type": "audio/webm;codecs=opus", "language": "zh-HK"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["provider"] == "openai"
+        assert "周浩然" in body["transcript"]
+
+    # 4) 模擬 Gemini 語音轉錄
+    gem_url = f"sqlite:///{tmp_path / 'gem_voice.db'}"
+    gemini_settings = Settings(mise_database_url=gem_url, gemini_api_key="gm-test-audio")
+    gemini_db = Database(gem_url)
+    gemini_db.create_all()
+    with TestClient(create_app(database=gemini_db, settings=gemini_settings)) as gem_client:
+        assert gem_client.get("/api/health").json()["voice_transcription_available"] is True
+        assert _login(gem_client, "lin@wanchaibistro.hk", "owner-demo-pass", expected_role="owner").status_code == 200
+        monkeypatch.setattr(
+            httpx,
+            "post",
+            lambda *args, **kwargs: _FakeResp(
+                {"candidates": [{"content": {"parts": [{"text": "將明日晚市樓面改由陳嘉儀當值"}]}}]}
+            ),
+        )
+        res = gem_client.post(
+            "/api/tenants/wan-chai-bistro/agent/transcribe",
+            json={"audio_base64": sample_b64, "mime_type": "audio/mp4", "language": "zh-HK"},
+        )
+        assert res.status_code == 200
+        body = res.json()
+        assert body["provider"] == "gemini"
+        assert "陳嘉儀" in body["transcript"]
+
+
+

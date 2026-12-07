@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import base64
 import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +25,7 @@ from mise.api.schemas import (
     StaffUpdateRequest,
     TenantCreateRequest,
     TenantPolicyUpdateRequest,
+    VoiceTranscribeRequest,
 )
 from mise.auth import (
     SESSION_COOKIE_NAME,
@@ -337,6 +340,7 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
             "resolved_llm_provider": cfg.resolve_provider(),
             "configured_llm_providers": cfg.configured_providers(),
             "llm_models": cfg.model_catalog(),
+            "voice_transcription_available": bool(cfg.openai_api_key or cfg.gemini_api_key),
             "tenant_count": tenant_count,
             "prototype_target_cohort": "10-25 restaurants",
         }
@@ -898,6 +902,124 @@ def create_app(database: Database | None = None, settings: Settings | None = Non
                 select(AgentRun).options(selectinload(AgentRun.steps)).where(AgentRun.id == run.id)
             )
             return {"run": _serialize_run(loaded or run, include_steps=(principal.role == "founder"))}
+
+    @app.post("/api/tenants/{slug}/agent/transcribe")
+    def transcribe_agent_voice(
+        slug: str,
+        payload: VoiceTranscribeRequest,
+        principal: AuthPrincipal = Depends(require_user),
+    ):
+        assert_tenant_access(principal, slug)
+        with _db().session() as session:
+            tenant = _get_tenant_or_404(session, slug)
+            tenant_name = tenant.name
+
+        raw_b64 = payload.audio_base64.strip()
+        if "," in raw_b64 and raw_b64.startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        try:
+            audio_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="語音音訊編碼無效，請重新錄音。") from exc
+
+        if not audio_bytes:
+            raise HTTPException(status_code=400, detail="錄音內容為空，請再試一次。")
+        if len(audio_bytes) > 10 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="錄音檔案過大（上限 10 MB），請縮短語音指令。")
+
+        base_mime = (payload.mime_type or "audio/webm").split(";", 1)[0].strip().lower()
+        allowed_mimes = {
+            "audio/webm": "webm",
+            "audio/mp4": "m4a",
+            "audio/m4a": "m4a",
+            "audio/x-m4a": "m4a",
+            "audio/mpeg": "mp3",
+            "audio/ogg": "ogg",
+            "audio/wav": "wav",
+            "audio/x-wav": "wav",
+        }
+        ext = allowed_mimes.get(base_mime)
+        if not ext:
+            raise HTTPException(status_code=400, detail=f"不支援的音訊格式：{base_mime}")
+
+        lang = payload.language or "zh-HK"
+
+        if cfg.openai_api_key:
+            transcribe_url = "https://api.openai.com/v1/audio/transcriptions"
+            if cfg.openai_base_url and "/chat/completions" in cfg.openai_base_url:
+                transcribe_url = cfg.openai_base_url.replace("/chat/completions", "/audio/transcriptions")
+            whisper_lang = "en" if lang.startswith("en") else "zh"
+            prompt_hint = (
+                f"香港餐廳「{tenant_name}」營運語音指令（廣東話繁體中文）：排更、樓面侍應、炒鍋師傅、叫貨採購單、OpenRice、庫存、OT 加班。"
+                if whisper_lang == "zh"
+                else f"Hong Kong restaurant '{tenant_name}' operations voice command: shift scheduling, inventory purchase orders, prime cost, OpenRice reviews."
+            )
+            try:
+                resp = httpx.post(
+                    transcribe_url,
+                    headers={"Authorization": f"Bearer {cfg.openai_api_key}"},
+                    data={
+                        "model": "whisper-1",
+                        "language": whisper_lang,
+                        "prompt": prompt_hint,
+                    },
+                    files={"file": (f"voice.{ext}", audio_bytes, base_mime)},
+                    timeout=35.0,
+                )
+                resp.raise_for_status()
+                body = resp.json()
+                transcript = str(body.get("text") or "").strip()
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"語音轉文字服務暫時無法回應：{exc}") from exc
+            return {"transcript": transcript, "provider": "openai", "language": lang}
+
+        if cfg.gemini_api_key:
+            gemini_mime = "audio/mp4" if base_mime in ("audio/m4a", "audio/x-m4a") else base_mime
+            lang_desc = {
+                "zh-HK": "香港廣東話繁體中文（保留香港餐飲常用詞如樓面、炒鍋、叫貨、更表、OT）",
+                "zh-CN": "中文（繁體中文輸出）",
+                "en-US": "English",
+            }.get(lang, "香港繁體中文")
+            gemini_url = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{cfg.gemini_model}:generateContent?key={cfg.gemini_api_key}"
+            )
+            gemini_payload = {
+                "contents": [
+                    {
+                        "role": "user",
+                        "parts": [
+                            {
+                                "text": (
+                                    f"請將這段來自香港餐廳「{tenant_name}」的語音準確逐字轉錄為{lang_desc}。"
+                                    "只輸出轉錄文字本身，不要加上任何解釋、引號或標記。"
+                                )
+                            },
+                            {
+                                "inlineData": {
+                                    "mimeType": gemini_mime,
+                                    "data": base64.b64encode(audio_bytes).decode("ascii"),
+                                }
+                            },
+                        ],
+                    }
+                ],
+                "generationConfig": {"temperature": 0.0, "maxOutputTokens": 400},
+            }
+            try:
+                resp = httpx.post(gemini_url, json=gemini_payload, timeout=35.0)
+                resp.raise_for_status()
+                body = resp.json()
+                parts = body.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                transcript = "".join(str(p.get("text") or "") for p in parts).strip()
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"Gemini 語音轉文字服務暫時無法回應：{exc}") from exc
+            return {"transcript": transcript, "provider": "gemini", "language": lang}
+
+        raise HTTPException(
+            status_code=501,
+            detail="伺服器尚未設定語音轉文字密鑰，請使用瀏覽器內置語音識別或手機鍵盤語音輸入。",
+        )
 
     @app.get("/api/tenants/{slug}/approvals")
     def list_approvals(

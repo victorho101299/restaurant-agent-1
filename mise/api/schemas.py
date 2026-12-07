@@ -49,6 +49,12 @@ class AgentChatRequest(BaseModel):
     provider_override: LLMProviderLiteral | None = None
 
 
+class VoiceTranscribeRequest(BaseModel):
+    audio_base64: str = Field(..., min_length=16, max_length=15_000_000)
+    mime_type: str = Field(default="audio/webm", max_length=80)
+    language: Literal["zh-HK", "zh-CN", "en-US"] = "zh-HK"
+
+
 class PlaybookRunRequest(BaseModel):
     playbook_id: str
 
